@@ -1,0 +1,35 @@
+{
+  "expo": {
+    "name": "AI眼镜助手",
+    "slug": "ai-glasses-hub",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.aiglass.hub",
+      "infoPlist": {
+        "NSBluetoothAlwaysUsageDescription": "用蓝牙连接 AI 戒指 / Connect to the AI ring over Bluetooth",
+        "NSLocalNetworkUsageDescription": "通过热点连接眼镜拍照录音 / Reach the glasses on the local network",
+        "NSAppTransportSecurity": { "NSAllowsArbitraryLoads": true, "NSAllowsLocalNetworking": true },
+        "UIBackgroundModes": ["bluetooth-central", "audio"]
+      }
+    },
+    "android": {
+      "package": "com.aiglass.hub",
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      ["react-native-ble-plx", { "isBackgroundEnabled": true, "modes": ["central"], "neverForLocation": true, "bluetoothAlwaysPermission": "用蓝牙连接 AI 戒指 / Connect to the AI ring over Bluetooth" }],
+      ["expo-build-properties", { "android": { "usesCleartextTraffic": true } }],
+      "expo-localization"
+    ]
+  }
+}
