@@ -13,7 +13,7 @@ import {
   clearMemories, defaultSettings, loadMemories, loadSettings, saveSettings, type Memory, type Settings,
 } from './src/settings';
 import * as stt from './src/stt';
-import { say } from './src/tts';
+import { say, voicesFor, type VoiceInfo } from './src/tts';
 
 type ModelState = 'missing' | 'downloading' | 'loading' | 'ready' | 'error';
 
@@ -210,6 +210,14 @@ function SettingsPage({ settings, update, onBack }: { settings: Settings; update
   const [findMsg, setFindMsg] = useState('');
   const [memories, setMemories] = useState<Memory[]>([]);
   useEffect(() => { loadMemories().then(setMemories); }, []);
+  const [voices, setVoices] = useState<VoiceInfo[]>([]);
+  useEffect(() => { voicesFor(settings.lang).then(setVoices); }, [settings.lang]);
+  const voiceKey = settings.lang === 'zh' ? 'voiceZh' : 'voiceEn';
+  const curVoice = settings[voiceKey];
+  const pickVoice = (id: string) => {
+    update({ [voiceKey]: id } as Partial<Settings>);
+    say(t.testSpeech, settings.lang, settings.speechRate, id);
+  };
 
   const find = async () => {
     setFinding(true);
@@ -270,10 +278,22 @@ function SettingsPage({ settings, update, onBack }: { settings: Settings; update
               <Text style={[st.segText, settings.speechRate === r && st.segTextOn]}>{r.toFixed(1)}</Text>
             </Pressable>
           ))}
-          <Pressable style={st.segItem} onPress={() => say(t.testSpeech, settings.lang, settings.speechRate)}>
+          <Pressable style={st.segItem} onPress={() => say(t.testSpeech, settings.lang, settings.speechRate, curVoice)}>
             <Text style={st.segText}>🔊 {t.test}</Text>
           </Pressable>
         </View>
+
+        <Text style={st.label}>{t.voice}</Text>
+        <Pressable style={[st.voiceItem, !curVoice && st.segOn]} onPress={() => pickVoice('')}>
+          <Text style={[st.segText, !curVoice && st.segTextOn]}>✨ {t.voiceAuto}{voices[0] ? `（${voices[0].label}）` : ''}</Text>
+        </Pressable>
+        {voices.length === 0 && <Text style={st.help}>{t.noVoices}</Text>}
+        {voices.map((v) => (
+          <Pressable key={v.id} style={[st.voiceItem, curVoice === v.id && st.segOn]} onPress={() => pickVoice(v.id)}>
+            <Text style={[st.segText, curVoice === v.id && st.segTextOn]}>{v.quality} {v.label} · {v.language}</Text>
+          </Pressable>
+        ))}
+        <Text style={st.help}>{t.voiceHelp}</Text>
 
         <View style={[st.row, { marginTop: 12 }]}>
           <Text style={[st.label, { flex: 1, marginTop: 0 }]}>{t.keepAwake}</Text>
@@ -332,6 +352,7 @@ const st = StyleSheet.create({
   help: { fontSize: 13, color: '#666', lineHeight: 19 },
   seg: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   segItem: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: '#fff', borderWidth: 1, borderColor: '#ddd' },
+  voiceItem: { paddingHorizontal: 12, paddingVertical: 10, borderRadius: 8, backgroundColor: '#fff', borderWidth: 1, borderColor: '#ddd' },
   segOn: { backgroundColor: '#3b6ef5', borderColor: '#3b6ef5' },
   segText: { color: '#333' },
   segTextOn: { color: '#fff', fontWeight: '600' },

@@ -40,7 +40,7 @@ export class Hub {
 
   private speak(text: string) {
     const s = this.settings();
-    return say(text, s.lang, s.speechRate);
+    return say(text, s.lang, s.speechRate, s.lang === 'zh' ? s.voiceZh : s.voiceEn);
   }
 
   private setBusy(b: boolean) {

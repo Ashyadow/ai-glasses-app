@@ -11,6 +11,8 @@ export type Settings = {
   lang: Lang;
   keepAwake: boolean;
   speechRate: number;
+  voiceZh: string; // '' = pick the best automatically
+  voiceEn: string;
 };
 
 const KEY = 'settings.v1';
@@ -29,6 +31,8 @@ export function defaultSettings(): Settings {
     lang,
     keepAwake: true,
     speechRate: 1.0,
+    voiceZh: '',
+    voiceEn: '',
   };
 }
 
