@@ -62,10 +62,15 @@ export async function findGlasses(saved: string): Promise<string | null> {
   for (const h of first) if (await ping(h, 2000)) return h;
 
   const prefixes = new Set<string>();
+  const ipRe = /^(\d+\.\d+\.\d+)\.\d+$/;
+  // the glasses usually get a new address in the same subnet as last time
+  const m = saved.trim().match(ipRe);
+  if (m) prefixes.add(m[1]);
   try {
     const ip = await Network.getIpAddressAsync();
     if (/^\d+\.\d+\.\d+\.\d+$/.test(ip) && ip !== '0.0.0.0') prefixes.add(ip.split('.').slice(0, 3).join('.'));
   } catch {}
+  prefixes.add('10.41.197');   // Ethan's Android hotspot (seen 2026-12-15)
   prefixes.add('172.20.10');   // iPhone hotspot
   prefixes.add('192.168.43');  // classic Android hotspot
   for (const p of prefixes) {
