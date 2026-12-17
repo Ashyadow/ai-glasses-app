@@ -16,6 +16,7 @@ import {
   clearMemories, defaultSettings, loadMemories, loadSettings, saveSettings, type Memory, type Settings,
 } from './src/settings';
 import * as stt from './src/stt';
+import * as live from './src/livestt';
 import { say, voicesFor, type VoiceInfo } from './src/tts';
 
 type ModelState = 'copying' | 'loading' | 'ready' | 'error';
@@ -139,7 +140,9 @@ export default function App() {
         <View style={st.card}>
           <Row label={t.ring} value={ringText} ok={ringStatus === 'connected'} />
           <Row label={t.glasses} value={glassesOk === null ? t.checking : glassesOk ? `${t.online} · ${settings.glassesHost}` : `${t.offline} · ${settings.glassesHost}`} ok={!!glassesOk} />
-          <Row label={t.speech} value={modelText} ok={model === 'ready'} busy={model === 'copying' || model === 'loading'} />
+          {settings.micSource === 'phone' && live.available()
+            ? <Row label={t.speech} value={t.liveReady} ok />
+            : <Row label={t.speech} value={(settings.micSource === 'phone' ? t.liveMissing + ' · ' : '') + modelText} ok={model === 'ready'} busy={model === 'copying' || model === 'loading'} />}
           <Row label={t.ai} value={settings.apiKey ? `${t.keyOk} · ${settings.aiModel}` : t.keyMissing} ok={!!settings.apiKey} />
         </View>
 
@@ -291,6 +294,16 @@ function SettingsPage({ settings, update, onBack }: { settings: Settings; update
         </Pressable>
         {!!findMsg && <Text style={st.help}>{findMsg}</Text>}
         <Text style={st.help}>{t.hotspotHelp}</Text>
+
+        <Text style={st.label}>{t.micSource}</Text>
+        <View style={st.seg}>
+          {(['phone', 'glasses'] as const).map((m) => (
+            <Pressable key={m} style={[st.segItem, settings.micSource === m && st.segOn]}
+              onPress={() => { update({ micSource: m }); if (m === 'phone') live.ensurePermission(); }}>
+              <Text style={[st.segText, settings.micSource === m && st.segTextOn]}>{m === 'phone' ? t.micPhone : t.micGlasses}</Text>
+            </Pressable>
+          ))}
+        </View>
 
         <Text style={st.label}>{t.speechRate}: {settings.speechRate.toFixed(1)}</Text>
         <View style={st.seg}>

@@ -9,6 +9,7 @@ import { STRINGS } from './i18n';
 import type { BuzzCmd } from './ring';
 import { addMemory, loadMemories, type Settings } from './settings';
 import * as stt from './stt';
+import * as live from './livestt';
 import { say } from './tts';
 
 const MIN_SECONDS = 0.5;
@@ -23,6 +24,7 @@ export class Hub {
   private current: Entry | null = null;
   private lastB64 = '';
   private earlyPhoto: Promise<string | null> | null = null;
+  private liveMode = false; // this recording uses the phone's live recognizer
 
   constructor(
     private settings: () => Settings,
@@ -122,7 +124,8 @@ export class Hub {
       keepBusy = false;
       if (this.recording) {
         this.recording = false;
-        glasses.audioStop(this.settings().glassesHost).catch(() => {});
+        if (this.liveMode) live.cancel();
+        else glasses.audioStop(this.settings().glassesHost).catch(() => {});
       }
       this.buzz('err');
       const msg = String(e?.message ?? e);
@@ -152,8 +155,14 @@ export class Hub {
 
   private async startRecording() {
     this.begin('voice');
-    if (!stt.ready()) throw new Error(this.t.needModel);
-    await glasses.audioStart(this.settings().glassesHost);
+    const s = this.settings();
+    this.liveMode = s.micSource === 'phone' && live.available();
+    if (this.liveMode) {
+      await live.begin(s.lang, (text) => this.set({ heard: text }));
+    } else {
+      if (!stt.ready()) throw new Error(this.t.needModel);
+      await glasses.audioStart(s.glassesHost);
+    }
     this.recording = true;
     this.onState();
     this.buzz('1'); // short buzz = start talking
@@ -170,6 +179,7 @@ export class Hub {
     this.onState();
     const t0 = Date.now();
     const sec = () => ((Date.now() - t0) / 1000).toFixed(1) + 's';
+    if (this.liveMode) return this.liveQuestion(t0, sec);
     const raw = await glasses.audioStop(s.glassesHost);
     const marks = [`${this.t.tAudio} ${sec()}`];
     const { wav, seconds } = glasses.normalizeWav(raw);
@@ -199,6 +209,23 @@ export class Hub {
     await this.streamAnswer(this.lastB64, question, t0, marks);
   }
 
+
+  /** Phone mic path: the text is already (almost) there when the button is released. */
+  private async liveQuestion(t0: number, sec: () => string) {
+    const [question, early] = await Promise.all([live.finish(), this.earlyPhoto ?? Promise.resolve(null)]);
+    this.earlyPhoto = null;
+    const marks = [`${this.t.tStt} ${sec()}`];
+    this.set({ heard: question || '…', timing: marks.join(' · ') });
+    if (!question) {
+      this.buzz('err');
+      this.set({ error: this.t.notHeard });
+      await this.speak(this.t.notHeard);
+      return;
+    }
+    this.buzz('think');
+    const jpeg = early ?? (await this.photo());
+    await this.streamAnswer(jpeg, question, t0, marks);
+  }
 
   private async remember() {
     const s = this.settings();
