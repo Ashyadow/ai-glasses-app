@@ -93,7 +93,14 @@ export class Hub {
         glasses.audioStop(this.settings().glassesHost).catch(() => {});
       }
       this.buzz('err');
-      await this.speak(this.t.error);
+      const msg = String(e?.message ?? '');
+      const t = this.t;
+      // say WHY it failed, not just "error"
+      let spoken = t.error;
+      if (msg === t.needModel || msg === t.needKey) spoken = msg;
+      else if (/abort|network|HTTP|fetch|photo/i.test(msg) && !/DeepSeek/.test(msg)) spoken = t.glassesDown;
+      else if (/DeepSeek 401|DeepSeek 403/.test(msg)) spoken = t.badKey;
+      await this.speak(spoken);
       return false;
     } finally {
       if (!keepBusy) this.setBusy(false);
