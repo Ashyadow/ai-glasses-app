@@ -1,24 +1,29 @@
-import { StatusBar } from 'expo-status-bar';
+import { MaterialCommunityIcons as Icon } from '@expo/vector-icons';
 import { useKeepAwake } from 'expo-keep-awake';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { LinearGradient } from 'expo-linear-gradient';
+import { StatusBar } from 'expo-status-bar';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Alert, Image, KeyboardAvoidingView, Modal, Platform, Pressable, SafeAreaView, ScrollView,
-  StyleSheet, Switch, Text, TextInput, View,
+  ActivityIndicator, Alert, Animated, Easing, Image, KeyboardAvoidingView, Modal, Platform, Pressable,
+  ScrollView, StyleSheet, Switch, Text, TextInput, View, type ScrollViewInstance,
 } from 'react-native';
 import * as glasses from './src/glasses';
-import { Hub } from './src/hub';
 import { clearHistory, loadHistory, saveHistory, type Entry } from './src/history';
-import { checkForUpdate } from './src/update';
-import { BUILD } from './src/version';
+import { Hub } from './src/hub';
 import { STRINGS, type Lang } from './src/i18n';
+import * as live from './src/livestt';
 import { Ring, type RingStatus } from './src/ring';
 import {
   clearMemories, defaultSettings, loadMemories, loadSettings, saveSettings, type Memory, type Settings,
 } from './src/settings';
 import * as stt from './src/stt';
-import * as live from './src/livestt';
 import { say, voicesFor, type VoiceInfo } from './src/tts';
+import { C, GRAD, MONO } from './src/ui/theme';
+import { UI } from './src/ui/strings';
+import { checkForUpdate } from './src/update';
+import { BUILD } from './src/version';
 
+type Page = 'main' | 'settings' | 'glasses' | 'glove' | 'model';
 type ModelState = 'copying' | 'loading' | 'ready' | 'error';
 
 function KeepAwake() {
@@ -28,21 +33,18 @@ function KeepAwake() {
 
 export default function App() {
   const [settings, setSettings] = useState<Settings>(defaultSettings());
-  const [loaded, setLoaded] = useState(false);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
-  const t = STRINGS[settings.lang];
-
+  const [loaded, setLoaded] = useState(false);
+  const [page, setPage] = useState<Page>('main');
   const [ringStatus, setRingStatus] = useState<RingStatus>('scanning');
+  const [ringName, setRingName] = useState('');
   const [glassesOk, setGlassesOk] = useState<boolean | null>(null);
   const [model, setModel] = useState<ModelState>('loading');
   const [history, setHistory] = useState<Entry[]>([]);
   const historyRef = useRef<Entry[]>([]);
   const [viewer, setViewer] = useState<string | null>(null);
   const [, force] = useState(0);
-  const [page, setPage] = useState<'main' | 'settings'>('main');
-  const [text, setText] = useState('');
-  const [memText, setMemText] = useState('');
 
   const ringRef = useRef<Ring | null>(null);
   const hubRef = useRef<Hub | null>(null);
@@ -52,8 +54,7 @@ export default function App() {
       (c) => ringRef.current?.buzz(c),
       (e) => {
         const l = historyRef.current;
-        const i = l.findIndex((x) => x.id === e.id);
-        const next = i >= 0 ? l.map((x) => (x.id === e.id ? e : x)) : [e, ...l];
+        const next = l.some((x) => x.id === e.id) ? l.map((x) => (x.id === e.id ? e : x)) : [e, ...l];
         historyRef.current = next;
         setHistory(next);
         if (!e.pending) saveHistory(next);
@@ -63,7 +64,6 @@ export default function App() {
   }
   const hub = hubRef.current;
 
-  // load settings, start ring
   useEffect(() => {
     loadSettings().then((s) => {
       setSettings(s);
@@ -74,19 +74,16 @@ export default function App() {
       historyRef.current = [...historyRef.current, ...h];
       setHistory(historyRef.current);
     });
-    stt.prepare((step) => setModel(step))
-      .then(() => setModel('ready'))
-      .catch((e) => {
-        setModel('error');
-        Alert.alert('Speech model', String(e?.message ?? e));
-      });
-    const ring = new Ring((ev) => hubRef.current?.handle(ev), (s) => setRingStatus(s));
+    stt.prepare((step) => setModel(step)).then(() => setModel('ready')).catch(() => setModel('error'));
+    const ring = new Ring((ev) => hubRef.current?.handle(ev), (s, name) => {
+      setRingStatus(s);
+      if (name) setRingName(name);
+    });
     ringRef.current = ring;
     ring.start();
     return () => ring.stop();
   }, []);
 
-  // check glasses every 10 s while on the main page
   useEffect(() => {
     if (!loaded) return;
     let alive = true;
@@ -96,7 +93,7 @@ export default function App() {
       if (alive) setGlassesOk(ok);
     };
     check();
-    const id = setInterval(check, 10000);
+    const id = setInterval(check, 8000);
     return () => {
       alive = false;
       clearInterval(id);
@@ -110,168 +107,443 @@ export default function App() {
     saveSettings(s);
   };
 
-  if (page === 'settings') {
-    return <SettingsPage settings={settings} update={update} onBack={() => setPage('main')} />;
+  const u = UI[settings.lang];
+  const back = () => setPage('main');
+
+  let body: React.ReactNode;
+  if (page === 'glasses') {
+    body = <GlassesPage settings={settings} update={update} ok={glassesOk} onBack={back} onPhoto={setViewer} />;
+  } else if (page === 'glove') {
+    body = <GlovePage lang={settings.lang} status={ringStatus} name={ringName} buzz={(c) => ringRef.current?.buzz(c)} onBack={back} />;
+  } else if (page === 'model') {
+    body = <ModelPage settings={settings} update={update} onBack={back} />;
+  } else if (page === 'settings') {
+    body = (
+      <SettingsPage settings={settings} update={update} onBack={back} model={model}
+        onClearHistory={async () => { await clearHistory(historyRef.current); historyRef.current = []; setHistory([]); }} />
+    );
+  } else {
+    body = (
+      <MainPage settings={settings} hub={hub} history={history} glassesOk={!!glassesOk}
+        gloveOk={ringStatus === 'connected'} gloveSearching={ringStatus === 'scanning'}
+        onPage={setPage} onPhoto={setViewer} onToggleInput={() => update({ inputMode: settings.inputMode === 'text' ? 'voice' : 'text' })} />
+    );
   }
 
-  const ringText =
-    ringStatus === 'connected' ? t.connected : ringStatus === 'btOff' ? t.btOff : ringStatus === 'btDenied' ? t.btDenied : t.scanning;
-  const modelText = { copying: t.modelCopying, loading: t.modelLoading, ready: t.modelReady, error: t.modelError }[model];
-  const latest = history[0];
-
   return (
-    <SafeAreaView style={st.root}>
-      <StatusBar style="dark" />
+    <View style={{ flex: 1, backgroundColor: C.bg }}>
+      <StatusBar style="light" />
       {settings.keepAwake && <KeepAwake />}
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <View style={st.header}>
-          <Text style={st.title}>{t.title}</Text>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            <Pressable style={st.smallBtn} onPress={() => update({ lang: settings.lang === 'zh' ? 'en' : 'zh' })}>
-              <Text style={st.smallBtnText}>{settings.lang === 'zh' ? 'EN' : '中'}</Text>
-            </Pressable>
-            <Pressable style={st.smallBtn} onPress={() => setPage('settings')}>
-              <Text style={st.smallBtnText}>⚙︎ {t.settings}</Text>
-            </Pressable>
-          </View>
-        </View>
-
-        <ScrollView keyboardShouldPersistTaps="handled">
-        <View style={st.card}>
-          <Row label={t.ring} value={ringText} ok={ringStatus === 'connected'} />
-          <Row label={t.glasses} value={glassesOk === null ? t.checking : glassesOk ? `${t.online} · ${settings.glassesHost}` : `${t.offline} · ${settings.glassesHost}`} ok={!!glassesOk} />
-          {settings.micSource === 'phone' && live.available()
-            ? <Row label={t.speech} value={t.liveReady} ok />
-            : <Row label={t.speech} value={(settings.micSource === 'phone' ? t.liveMissing + ' · ' : '') + modelText} ok={model === 'ready'} busy={model === 'copying' || model === 'loading'} />}
-          <Row label={t.ai} value={settings.apiKey ? `${t.keyOk} · ${settings.aiModel}` : t.keyMissing} ok={!!settings.apiKey} />
-        </View>
-
-        <View style={st.btnRow}>
-          <Pressable style={[st.bigBtn, hub.busy && st.dim]} onPress={() => hub.handle('TAP')}>
-            <Text style={st.bigBtnText}>📷 {t.tap}</Text>
-          </Pressable>
-          <Pressable style={[st.bigBtn, hub.busy && st.dim]} onPress={() => hub.handle('DOUBLE')}>
-            <Text style={st.bigBtnText}>💾 {t.remember}</Text>
-          </Pressable>
-        </View>
-        <Pressable
-          style={[st.talkBtn, hub.recording && st.talkActive]}
-          onPressIn={() => hub.handle('HOLD')}
-          onPressOut={() => hub.handle('RELEASE')}>
-          <Text style={st.talkText}>🎙️ {hub.recording ? t.releaseToSend : t.holdToTalk}</Text>
-          {hub.busy && !hub.recording && <ActivityIndicator color="#fff" style={{ marginLeft: 8 }} />}
-        </Pressable>
-
-        <View style={st.inputRow}>
-          <TextInput style={st.input} placeholder={t.typeQuestion} value={text} onChangeText={setText} />
-          <Pressable style={st.sendBtn} onPress={() => { if (text.trim()) { hub.handle('ASK', text.trim()); setText(''); } }}>
-            <Text style={st.sendText}>{t.send}</Text>
-          </Pressable>
-        </View>
-        <View style={st.inputRow}>
-          <TextInput style={st.input} placeholder={t.askMemory} value={memText} onChangeText={setMemText} />
-          <Pressable style={st.sendBtn} onPress={() => { if (memText.trim()) { hub.handle('MEMQ', memText.trim()); setMemText(''); } }}>
-            <Text style={st.sendText}>{t.send}</Text>
-          </Pressable>
-        </View>
-
-        <View style={st.logHeader}>
-          <Text style={st.section}>{t.history} ({history.length})</Text>
-          {history.length > 0 && (
-            <Pressable onPress={() => Alert.alert(t.confirmClear, '', [
-              { text: t.cancel, style: 'cancel' },
-              { text: t.del, style: 'destructive', onPress: async () => { await clearHistory(historyRef.current); historyRef.current = []; setHistory([]); } },
-            ])}><Text style={st.link}>{t.clearHistory}</Text></Pressable>
-          )}
-        </View>
-        {history.length === 0 && <Text style={[st.help, { marginHorizontal: 16 }]}>{t.noHistory}</Text>}
-        {history.slice(0, 60).map((e, i) => (
-          <EntryCard key={e.id} e={e} t={t} big={i === 0} onPhoto={setViewer} />
-        ))}
-        <View style={{ height: 30 }} />
-        </ScrollView>
-      </KeyboardAvoidingView>
+      <Backdrop />
+      {body}
       <Modal visible={!!viewer} transparent animationType="fade" onRequestClose={() => setViewer(null)}>
         <Pressable style={st.viewer} onPress={() => setViewer(null)}>
           {viewer && <Image source={{ uri: viewer }} style={{ width: '100%', height: '80%' }} resizeMode="contain" />}
         </Pressable>
       </Modal>
-    </SafeAreaView>
+    </View>
+  );
+
+}
+
+/* ------------------------------------------------------------------ backdrop */
+
+function Backdrop() {
+  return (
+    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+      <LinearGradient colors={['#151a45', '#090d1f', C.bg]} locations={[0, 0.35, 0.7]} style={StyleSheet.absoluteFill} />
+      <LinearGradient colors={['rgba(139,92,255,0.28)', 'transparent']} start={{ x: 0, y: 0 }} end={{ x: 0.8, y: 0.45 }} style={StyleSheet.absoluteFill} />
+      <LinearGradient colors={['transparent', 'rgba(34,228,255,0.10)']} start={{ x: 0.2, y: 0.55 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
+      {Array.from({ length: 14 }).map((_, i) => (
+        <View key={i} style={[st.gridLine, { top: 60 + i * 64 }]} />
+      ))}
+    </View>
   );
 }
 
-function EntryCard({ e, t, big, onPhoto }: { e: Entry; t: ReturnType<typeof getT>; big: boolean; onPhoto: (u: string) => void }) {
+/* ------------------------------------------------------------------ main */
+
+function MainPage(p: {
+  settings: Settings; hub: Hub; history: Entry[]; glassesOk: boolean; gloveOk: boolean; gloveSearching: boolean;
+  onPage: (pg: Page) => void; onPhoto: (u: string) => void; onToggleInput: () => void;
+}) {
+  const { settings, hub } = p;
+  const u = UI[settings.lang];
+  const scroll = useRef<ScrollViewInstance>(null);
+  const [text, setText] = useState('');
+  const items = [...p.history.slice(0, 80)].reverse();
+  const textMode = settings.inputMode === 'text';
+
   return (
-    <View style={[st.entry, big && st.entryBig]}>
-      <Text style={st.logMeta}>{e.time.slice(5)} · {t[`kind_${e.kind}` as keyof typeof t] as string}</Text>
-      <View style={{ flexDirection: big ? 'column' : 'row', gap: 10 }}>
-        {e.photo ? (
-          <Pressable onPress={() => onPhoto(e.photo!)}>
-            <Image source={{ uri: e.photo }} style={big ? st.photoBig : st.photoSmall} />
-          </Pressable>
-        ) : e.pending && e.kind !== 'memory' ? (
-          <View style={[big ? st.photoBig : st.photoSmall, st.photoWait]}><ActivityIndicator /></View>
-        ) : null}
-        <View style={{ flex: big ? undefined : 1, gap: 4 }}>
-          {!!e.heard && <Text style={st.heard}>🎙️ {t.heard}：{e.heard}</Text>}
-          {!!e.question && !e.heard && <Text style={st.heard}>❓ {e.question}</Text>}
-          {!!e.answer && <Text style={[st.answer, big && { fontSize: 17 }]}>🤖 {e.answer}</Text>}
-          {e.pending && !e.answer && <Text style={st.help}>{t.working}</Text>}
-          {!!e.error && <Text style={st.error}>❌ {e.error}</Text>}
-          {!!e.timing && <Text style={st.logMeta}>⏱ {e.timing}</Text>}
-        </View>
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      {/* header */}
+      <View style={st.header}>
+        <Pressable style={st.chip} onPress={() => p.onPage('model')}>
+          <Icon name="robot-outline" size={16} color={C.cyan} />
+          <Text style={st.chipText} numberOfLines={1}>{settings.aiModel || u.aiModel}</Text>
+          <Icon name="chevron-down" size={16} color={C.dim} />
+        </Pressable>
+        <Pressable style={st.iconBtn} onPress={() => p.onPage('settings')}>
+          <Icon name="cog-outline" size={20} color={C.text} />
+          <Text style={st.iconBtnText}>{u.settings}</Text>
+        </Pressable>
       </View>
-    </View>
+
+      {/* conversation */}
+      <ScrollView ref={scroll} style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 24, flexGrow: 1 }}
+        onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: true })}>
+        {items.length === 0 ? (
+          <View style={st.empty}>
+            <Text style={st.emptyTitle}>{u.emptyTitle}</Text>
+            <View style={st.emptyLine} />
+            <Text style={st.emptySub}>{u.emptySub}</Text>
+          </View>
+        ) : (
+          items.map((e) => <Turn key={e.id} e={e} lang={settings.lang} onPhoto={p.onPhoto} />)
+        )}
+      </ScrollView>
+
+      {/* controls */}
+      {textMode ? (
+        <View style={st.textRow}>
+          <TextInput style={st.textInput} placeholder={u.typeHere} placeholderTextColor={C.faint} value={text}
+            onChangeText={setText} returnKeyType="send"
+            onSubmitEditing={() => { if (text.trim()) { hub.handle('ASK', text.trim()); setText(''); } }} />
+          <Pressable onPress={() => { if (text.trim()) { hub.handle('ASK', text.trim()); setText(''); } }}>
+            <LinearGradient colors={GRAD} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={st.sendBtn}>
+              <Icon name="arrow-up" size={22} color="#fff" />
+            </LinearGradient>
+          </Pressable>
+        </View>
+      ) : (
+        <View style={st.controls}>
+          <SideButton icon="camera-iris" label={u.photoAsk} onPress={() => hub.handle('TAP')} disabled={hub.busy} />
+          <MicButton recording={hub.recording} busy={hub.busy && !hub.recording} label={hub.recording ? u.release : hub.busy ? u.thinking : u.hold}
+            onIn={() => hub.handle('HOLD')} onOut={() => hub.handle('RELEASE')} />
+          <SideButton icon="bookmark-plus-outline" label={u.remember} onPress={() => hub.handle('DOUBLE')} disabled={hub.busy} />
+        </View>
+      )}
+
+      {/* bottom bar */}
+      <View style={st.bottomBar}>
+        <DevicePill icon="glasses" label={u.glasses} ok={p.glassesOk} onPress={() => p.onPage('glasses')} />
+        <DevicePill icon="hand-back-right-outline" label={u.glove} ok={p.gloveOk} searching={p.gloveSearching} onPress={() => p.onPage('glove')} />
+        <View style={{ flex: 1 }} />
+        <Pressable style={st.modeBtn} onPress={p.onToggleInput}>
+          <Icon name={textMode ? 'microphone' : 'keyboard-outline'} size={22} color={C.cyan} />
+        </Pressable>
+      </View>
+    </KeyboardAvoidingView>
   );
 }
 
-const getT = () => STRINGS.zh;
-
-function Row({ label, value, ok, busy }: { label: string; value: string; ok: boolean; busy?: boolean }) {
+function Turn({ e, lang, onPhoto }: { e: Entry; lang: Lang; onPhoto: (u: string) => void }) {
+  const u = UI[lang];
+  const t = STRINGS[lang];
+  const q = e.heard || e.question;
   return (
-    <View style={st.row}>
-      <View style={[st.dot, { backgroundColor: busy ? '#f5a623' : ok ? '#2ecc71' : '#e74c3c' }]} />
-      <Text style={st.rowLabel}>{label}</Text>
-      <Text style={st.rowValue} numberOfLines={2}>{value}</Text>
+    <View style={{ marginBottom: 22 }}>
+      <Text style={st.stamp}>{e.time.slice(5, 16)} · {(t[`kind_${e.kind}` as keyof typeof t] as string) ?? ''}</Text>
+      {e.photo ? (
+        <Pressable style={st.photoWrap} onPress={() => onPhoto(e.photo!)}>
+          <Image source={{ uri: e.photo }} style={st.photo} />
+          <View style={st.photoCornerTL} /><View style={st.photoCornerBR} />
+        </Pressable>
+      ) : e.pending && e.kind !== 'memory' && e.kind !== 'voice' ? (
+        <View style={[st.photoWrap, st.photoWait]}><ActivityIndicator color={C.cyan} /></View>
+      ) : null}
+      {!!q && (
+        <LinearGradient colors={['rgba(34,228,255,0.9)', 'rgba(139,92,255,0.9)']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={st.qBubble}>
+          {!!e.heard && <Icon name="microphone" size={13} color="rgba(255,255,255,0.75)" style={{ marginBottom: 2 }} />}
+          <Text style={st.qText}>{q}</Text>
+        </LinearGradient>
+      )}
+      {(!!e.answer || (e.pending && !e.error)) && (
+        <View style={st.aBubble}>
+          <View style={st.aGlow} />
+          <Text style={st.aLabel}>AI</Text>
+          {e.answer ? <Text style={st.aText}>{e.answer}</Text> : <Dots />}
+        </View>
+      )}
+      {!!e.error && (
+        <View style={st.errBubble}>
+          <Icon name="alert-circle-outline" size={16} color={C.red} />
+          <Text style={st.errText}>{e.error}</Text>
+        </View>
+      )}
+      {!!e.timing && <Text style={st.timing}>⏱ {e.timing}</Text>}
+
     </View>
   );
 }
 
-function SettingsPage({ settings, update, onBack }: { settings: Settings; update: (p: Partial<Settings>) => void; onBack: () => void }) {
+function Dots() {
+  const a = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(Animated.timing(a, { toValue: 1, duration: 1200, easing: Easing.linear, useNativeDriver: true }));
+    loop.start();
+    return () => loop.stop();
+  }, [a]);
+  return (
+    <View style={{ flexDirection: 'row', gap: 6, paddingVertical: 6 }}>
+      {[0, 1, 2].map((i) => (
+        <Animated.View key={i} style={[st.dot, {
+          opacity: a.interpolate({ inputRange: [0, (i + 1) / 4, (i + 2) / 4, 1], outputRange: [0.2, 1, 0.2, 0.2], extrapolate: 'clamp' }),
+        }]} />
+      ))}
+    </View>
+  );
+}
+
+function MicButton(p: { recording: boolean; busy: boolean; label: string; onIn: () => void; onOut: () => void }) {
+  const pulse = useRef(new Animated.Value(0)).current;
+  const spin = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(Animated.timing(pulse, { toValue: 1, duration: p.recording ? 1100 : 2600, easing: Easing.out(Easing.quad), useNativeDriver: true }));
+    pulse.setValue(0);
+    loop.start();
+    return () => loop.stop();
+  }, [p.recording, pulse]);
+  useEffect(() => {
+    const loop = Animated.loop(Animated.timing(spin, { toValue: 1, duration: 1400, easing: Easing.linear, useNativeDriver: true }));
+    if (p.busy) loop.start();
+    return () => loop.stop();
+  }, [p.busy, spin]);
+  const ring = (delay: number) => {
+    const v = Animated.modulo(Animated.add(pulse, delay), 1);
+    return {
+      transform: [{ scale: v.interpolate({ inputRange: [0, 1], outputRange: [1, p.recording ? 1.9 : 1.5] }) }],
+      opacity: v.interpolate({ inputRange: [0, 1], outputRange: [p.recording ? 0.55 : 0.3, 0] }),
+    };
+  };
+  const colors = p.recording ? ([C.pink, C.violet] as const) : GRAD;
+  return (
+    <View style={{ alignItems: 'center' }}>
+      <View style={st.micOuter}>
+        <Animated.View style={[st.micRing, { borderColor: p.recording ? C.pink : C.cyan }, ring(0)]} />
+        <Animated.View style={[st.micRing, { borderColor: p.recording ? C.pink : C.violet }, ring(0.5)]} />
+        {p.busy && (
+          <Animated.View style={[st.spinRing, { transform: [{ rotate: spin.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] }) }] }]} />
+        )}
+        <Pressable onPressIn={p.onIn} onPressOut={p.onOut} style={({ pressed }) => [{ transform: [{ scale: pressed ? 0.94 : 1 }] }]}>
+          <LinearGradient colors={colors} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={[st.mic, { shadowColor: p.recording ? C.pink : C.cyan }]}>
+            <View style={st.micInner}>
+              <Icon name={p.recording ? 'waveform' : 'microphone'} size={40} color="#fff" />
+            </View>
+          </LinearGradient>
+        </Pressable>
+      </View>
+      <Text style={[st.micLabel, p.recording && { color: C.pink }]}>{p.label}</Text>
+    </View>
+  );
+}
+
+function SideButton(p: { icon: React.ComponentProps<typeof Icon>['name']; label: string; onPress: () => void; disabled?: boolean }) {
+  return (
+    <Pressable onPress={p.onPress} disabled={p.disabled} style={[{ alignItems: 'center', width: 76 }, p.disabled && { opacity: 0.4 }]}>
+      <View style={st.side}><Icon name={p.icon} size={24} color={C.text} /></View>
+      <Text style={st.sideLabel}>{p.label}</Text>
+    </Pressable>
+  );
+}
+
+function DevicePill(p: { icon: React.ComponentProps<typeof Icon>['name']; label: string; ok: boolean; searching?: boolean; onPress: () => void }) {
+  const col = p.ok ? C.green : p.searching ? C.amber : C.red;
+  return (
+    <Pressable style={[st.pill, { borderColor: p.ok ? 'rgba(44,255,160,0.35)' : 'rgba(255,77,106,0.3)' }]} onPress={p.onPress}>
+      <Icon name={p.icon} size={18} color={C.text} />
+      <Text style={st.pillText}>{p.label}</Text>
+      <View style={[st.statusDot, { backgroundColor: col, shadowColor: col }]} />
+    </Pressable>
+  );
+}
+
+/* ------------------------------------------------------------------ shared page bits */
+
+function PageShell({ title, onBack, children }: { title: string; onBack: () => void; children: React.ReactNode }) {
+  return (
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <View style={st.header}>
+        <Pressable style={st.iconBtn} onPress={onBack}><Icon name="chevron-left" size={22} color={C.text} /></Pressable>
+        <Text style={st.pageTitle}>{title}</Text>
+        <View style={{ width: 44 }} />
+      </View>
+      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 48, gap: 14 }} keyboardShouldPersistTaps="handled">
+        {children}
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+function Card({ label, children }: { label?: string; children: React.ReactNode }) {
+  return (
+    <View style={st.card}>
+      {!!label && <Text style={st.cardLabel}>{label}</Text>}
+      {children}
+    </View>
+  );
+}
+
+function GradButton({ icon, label, onPress, busy }: { icon: React.ComponentProps<typeof Icon>['name']; label: string; onPress: () => void; busy?: boolean }) {
+  return (
+    <Pressable onPress={onPress} disabled={busy}>
+      <LinearGradient colors={GRAD} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={st.gradBtn}>
+        {busy ? <ActivityIndicator color="#fff" /> : <Icon name={icon} size={18} color="#fff" />}
+        <Text style={st.gradBtnText}>{label}</Text>
+      </LinearGradient>
+    </Pressable>
+  );
+}
+
+function Option({ title, desc, on, onPress, right }: { title: string; desc?: string; on: boolean; onPress: () => void; right?: React.ReactNode }) {
+  return (
+    <Pressable style={[st.option, on && st.optionOn]} onPress={onPress}>
+      <View style={[st.radio, on && st.radioOn]}>{on && <View style={st.radioDot} />}</View>
+      <View style={{ flex: 1 }}>
+        <Text style={st.optTitle}>{title}</Text>
+        {!!desc && <Text style={st.optDesc}>{desc}</Text>}
+      </View>
+      {right}
+    </Pressable>
+  );
+}
+
+function StatusHero({ icon, ok, searching, title, sub }: { icon: React.ComponentProps<typeof Icon>['name']; ok: boolean; searching?: boolean; title: string; sub: string }) {
+  const col = ok ? C.green : searching ? C.amber : C.red;
+  return (
+    <View style={st.hero}>
+      <View style={[st.heroIcon, { borderColor: col, shadowColor: col }]}>
+        <Icon name={icon} size={44} color={C.text} />
+      </View>
+      <Text style={[st.heroTitle, { color: col }]}>{title}</Text>
+      <Text style={st.heroSub}>{sub}</Text>
+    </View>
+  );
+}
+
+/* ------------------------------------------------------------------ glasses */
+
+function GlassesPage({ settings, update, ok, onBack, onPhoto }: {
+  settings: Settings; update: (p: Partial<Settings>) => void; ok: boolean | null; onBack: () => void; onPhoto: (u: string) => void;
+}) {
+  const u = UI[settings.lang];
   const t = STRINGS[settings.lang];
   const [finding, setFinding] = useState(false);
-  const [findMsg, setFindMsg] = useState('');
-  const [memories, setMemories] = useState<Memory[]>([]);
-  useEffect(() => { loadMemories().then(setMemories); }, []);
+  const [msg, setMsg] = useState('');
+  const [testing, setTesting] = useState(false);
+  const [photo, setPhoto] = useState<string | null>(null);
+  const find = async () => {
+    setFinding(true);
+    setMsg(t.finding);
+    const h = await glasses.findGlasses(settings.glassesHost);
+    setFinding(false);
+    if (h) { update({ glassesHost: h }); setMsg(t.foundAt + h); } else setMsg(t.notFoundGlasses);
+  };
+  const test = async () => {
+    setTesting(true);
+    try {
+      const { b64 } = await glasses.capture(settings.glassesHost);
+      setPhoto('data:image/jpeg;base64,' + b64);
+      setMsg('');
+    } catch (e: any) {
+      setMsg('❌ ' + (e?.message ?? e));
+    }
+    setTesting(false);
+  };
+  return (
+    <PageShell title={u.gTitle} onBack={onBack}>
+      <StatusHero icon="glasses" ok={!!ok} searching={ok === null} title={ok ? u.online : u.offline} sub={settings.glassesHost} />
+      <Card label={u.gAddr}>
+        <TextInput style={st.input} value={settings.glassesHost} onChangeText={(v) => update({ glassesHost: v.trim() })}
+          autoCapitalize="none" autoCorrect={false} keyboardType="url" placeholderTextColor={C.faint} placeholder="10.41.197.234" />
+        <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+          <View style={{ flex: 1 }}><GradButton icon="radar" label={u.gFind} onPress={find} busy={finding} /></View>
+          <View style={{ flex: 1 }}><GradButton icon="camera-iris" label={u.gTest} onPress={test} busy={testing} /></View>
+        </View>
+        {!!msg && <Text style={st.help}>{msg}</Text>}
+        {photo && (
+          <Pressable onPress={() => onPhoto(photo)} style={{ marginTop: 12 }}>
+            <Image source={{ uri: photo }} style={{ width: '100%', aspectRatio: 4 / 3, borderRadius: 14 }} />
+          </Pressable>
+        )}
+      </Card>
+      <Card><Text style={st.help}>{u.gHelp}</Text></Card>
+    </PageShell>
+  );
+}
+
+/* ------------------------------------------------------------------ glove */
+
+function GlovePage({ lang, status, name, buzz, onBack }: {
+  lang: Lang; status: RingStatus; name: string; buzz: (c: '1' | '2' | 'err') => void; onBack: () => void;
+}) {
+  const u = UI[lang];
+  const t = STRINGS[lang];
+  const ok = status === 'connected';
+  const text = ok ? u.online : status === 'btOff' ? t.btOff : status === 'btDenied' ? t.btDenied : u.searching;
+  return (
+    <PageShell title={u.vTitle} onBack={onBack}>
+      <StatusHero icon="hand-back-right-outline" ok={ok} searching={status === 'scanning'} title={text} sub={name || 'AI-Ring'} />
+      <Card label={u.vTest}>
+        <View style={{ flexDirection: 'row', gap: 10 }}>
+          <View style={{ flex: 1 }}><GradButton icon="vibrate" label="× 1" onPress={() => buzz('1')} /></View>
+          <View style={{ flex: 1 }}><GradButton icon="vibrate" label="× 2" onPress={() => buzz('2')} /></View>
+          <View style={{ flex: 1 }}><GradButton icon="vibrate" label="× 3" onPress={() => buzz('err')} /></View>
+        </View>
+      </Card>
+      <Card><Text style={st.help}>{u.vHelp}</Text></Card>
+    </PageShell>
+  );
+}
+
+/* ------------------------------------------------------------------ model */
+
+const PRESETS = [{ id: 'deepseek-flash', key: 'mFlash' as const }];
+
+function ModelPage({ settings, update, onBack }: { settings: Settings; update: (p: Partial<Settings>) => void; onBack: () => void }) {
+  const u = UI[settings.lang];
+  const isPreset = PRESETS.some((p) => p.id === settings.aiModel);
+  return (
+    <PageShell title={u.mTitle} onBack={onBack}>
+      <Card label="DeepSeek">
+        {PRESETS.map((p) => (
+          <Option key={p.id} title={p.id} desc={u[p.key]} on={settings.aiModel === p.id} onPress={() => update({ aiModel: p.id })} />
+        ))}
+        <Text style={[st.cardLabel, { marginTop: 14 }]}>{u.mCustom}</Text>
+        <TextInput style={[st.input, !isPreset && { borderColor: C.cyan }]} value={isPreset ? '' : settings.aiModel}
+          placeholder="deepseek-..." placeholderTextColor={C.faint} autoCapitalize="none" autoCorrect={false}
+          onChangeText={(v) => update({ aiModel: v.trim() || 'deepseek-flash' })} />
+      </Card>
+      <Card label={u.mKey}>
+        <TextInput style={st.input} value={settings.apiKey} onChangeText={(v) => update({ apiKey: v })} secureTextEntry
+          placeholder="sk-..." placeholderTextColor={C.faint} autoCapitalize="none" autoCorrect={false} />
+        <Text style={st.help}>{u.mKeyHint}</Text>
+      </Card>
+    </PageShell>
+  );
+}
+
+/* ------------------------------------------------------------------ settings */
+
+function SettingsPage({ settings, update, onBack, model, onClearHistory }: {
+  settings: Settings; update: (p: Partial<Settings>) => void; onBack: () => void; model: ModelState; onClearHistory: () => void;
+}) {
+  const u = UI[settings.lang];
+  const t = STRINGS[settings.lang];
   const [voices, setVoices] = useState<VoiceInfo[]>([]);
+  const [memories, setMemories] = useState<Memory[]>([]);
   useEffect(() => { voicesFor(settings.lang).then(setVoices); }, [settings.lang]);
+  useEffect(() => { loadMemories().then(setMemories); }, []);
   const voiceKey = settings.lang === 'zh' ? 'voiceZh' : 'voiceEn';
-  const curVoice = settings[voiceKey];
-  const pickVoice = (id: string) => {
+  const cur = settings[voiceKey];
+  const pick = (id: string) => {
     update({ [voiceKey]: id } as Partial<Settings>);
     say(t.testSpeech, settings.lang, settings.speechRate, id);
   };
-
-  const find = async () => {
-    setFinding(true);
-    setFindMsg(t.finding);
-    const h = await glasses.findGlasses(settings.glassesHost);
-    setFinding(false);
-    if (h) {
-      update({ glassesHost: h });
-      setFindMsg(t.foundAt + h);
-    } else setFindMsg(t.notFoundGlasses);
-  };
-
+  const liveOk = live.available();
   return (
-    <SafeAreaView style={st.root}>
-      <View style={st.header}>
-        <Pressable style={st.smallBtn} onPress={onBack}><Text style={st.smallBtnText}>‹ {t.back}</Text></Pressable>
-        <Text style={st.title}>{t.settings}</Text>
-        <View style={{ width: 60 }} />
-      </View>
-      <ScrollView contentContainerStyle={{ padding: 16, gap: 6 }} keyboardShouldPersistTaps="handled">
-        <Text style={st.label}>{t.language}</Text>
+    <PageShell title={u.settings} onBack={onBack}>
+      <Card label={u.sLang}>
         <View style={st.seg}>
           {(['zh', 'en'] as Lang[]).map((l) => (
             <Pressable key={l} style={[st.segItem, settings.lang === l && st.segOn]} onPress={() => update({ lang: l })}>
@@ -279,128 +551,157 @@ function SettingsPage({ settings, update, onBack }: { settings: Settings; update
             </Pressable>
           ))}
         </View>
+      </Card>
 
-        <Text style={st.label}>{t.apiKey}</Text>
-        <TextInput style={st.input} value={settings.apiKey} onChangeText={(v) => update({ apiKey: v })}
-          autoCapitalize="none" autoCorrect={false} secureTextEntry placeholder="sk-..." />
-        <Text style={st.label}>{t.aiModel}</Text>
-        <TextInput style={st.input} value={settings.aiModel} onChangeText={(v) => update({ aiModel: v })} autoCapitalize="none" autoCorrect={false} />
+      <Card label={u.sMic}>
+        <Option title={u.sMicPhone} desc={liveOk ? u.sMicPhoneD : t.liveMissing} on={settings.micSource === 'phone'}
+          onPress={() => { update({ micSource: 'phone' }); live.ensurePermission(); }} />
+        <Option title={u.sMicGlasses} desc={`${u.sMicGlassesD} · ${{ copying: t.modelCopying, loading: t.modelLoading, ready: t.modelReady, error: t.modelError }[model]}`}
+          on={settings.micSource === 'glasses'} onPress={() => update({ micSource: 'glasses' })} />
+      </Card>
 
-        <Text style={st.label}>{t.glassesAddr}</Text>
-        <TextInput style={st.input} value={settings.glassesHost} onChangeText={(v) => update({ glassesHost: v.trim() })}
-          autoCapitalize="none" autoCorrect={false} keyboardType="url" />
-        <Pressable style={[st.bigBtn, { marginHorizontal: 0 }]} onPress={find} disabled={finding}>
-          <Text style={st.bigBtnText}>{finding ? t.finding : '🔍 ' + t.findGlasses}</Text>
-        </Pressable>
-        {!!findMsg && <Text style={st.help}>{findMsg}</Text>}
-        <Text style={st.help}>{t.hotspotHelp}</Text>
-
-        <Text style={st.label}>{t.micSource}</Text>
-        <View style={st.seg}>
-          {(['phone', 'glasses'] as const).map((m) => (
-            <Pressable key={m} style={[st.segItem, settings.micSource === m && st.segOn]}
-              onPress={() => { update({ micSource: m }); if (m === 'phone') live.ensurePermission(); }}>
-              <Text style={[st.segText, settings.micSource === m && st.segTextOn]}>{m === 'phone' ? t.micPhone : t.micGlasses}</Text>
-            </Pressable>
-          ))}
-        </View>
-
-        <Text style={st.label}>{t.speechRate}: {settings.speechRate.toFixed(1)}</Text>
+      <Card label={u.sVoice}>
+        <Option title={u.sVoiceAuto} desc={voices[0] ? `${voices[0].label} · ${voices[0].desc}` : ''} on={!cur} onPress={() => pick('')} />
+        {voices.length === 0 && <Text style={st.help}>{t.noVoices}</Text>}
+        {voices.map((v) => (
+          <Option key={v.id} title={v.label} desc={v.desc} on={cur === v.id} onPress={() => pick(v.id)}
+            right={<Icon name="play-circle-outline" size={24} color={C.cyan} />} />
+        ))}
+        <Text style={st.help}>{u.sVoiceHelp}</Text>
+        <Text style={[st.cardLabel, { marginTop: 14 }]}>{u.sRate}</Text>
         <View style={st.seg}>
           {[0.8, 1.0, 1.2, 1.5].map((r) => (
             <Pressable key={r} style={[st.segItem, settings.speechRate === r && st.segOn]} onPress={() => update({ speechRate: r })}>
-              <Text style={[st.segText, settings.speechRate === r && st.segTextOn]}>{r.toFixed(1)}</Text>
+              <Text style={[st.segText, settings.speechRate === r && st.segTextOn]}>{r.toFixed(1)}×</Text>
             </Pressable>
           ))}
-          <Pressable style={st.segItem} onPress={() => say(t.testSpeech, settings.lang, settings.speechRate, curVoice)}>
-            <Text style={st.segText}>🔊 {t.test}</Text>
-          </Pressable>
         </View>
+      </Card>
 
-        <Text style={st.label}>{t.voice}</Text>
-        <Pressable style={[st.voiceItem, !curVoice && st.segOn]} onPress={() => pickVoice('')}>
-          <Text style={[st.segText, !curVoice && st.segTextOn]}>✨ {t.voiceAuto}{voices[0] ? `（${voices[0].label}）` : ''}</Text>
-        </Pressable>
-        {voices.length === 0 && <Text style={st.help}>{t.noVoices}</Text>}
-        {voices.map((v) => (
-          <Pressable key={v.id} style={[st.voiceItem, curVoice === v.id && st.segOn]} onPress={() => pickVoice(v.id)}>
-            <Text style={[st.segText, curVoice === v.id && st.segTextOn]}>{v.quality} {v.label} · {v.language}</Text>
-          </Pressable>
-        ))}
-        <Text style={st.help}>{t.voiceHelp}</Text>
-
-        <View style={[st.row, { marginTop: 12 }]}>
-          <Text style={[st.label, { flex: 1, marginTop: 0 }]}>{t.keepAwake}</Text>
-          <Switch value={settings.keepAwake} onValueChange={(v) => update({ keepAwake: v })} />
+      <Card>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          <View style={{ flex: 1 }}>
+            <Text style={st.optTitle}>{u.sAwake}</Text>
+            <Text style={st.optDesc}>{u.sAwakeD}</Text>
+          </View>
+          <Switch value={settings.keepAwake} onValueChange={(v) => update({ keepAwake: v })}
+            trackColor={{ true: C.violet, false: C.faint }} thumbColor="#fff" />
         </View>
+      </Card>
 
-        <Pressable style={[st.voiceItem, { marginTop: 12 }]} onPress={() => checkForUpdate(settings.lang, true)}>
-          <Text style={st.segText}>⬆️ {t.checkUpdate}（{t.version} {BUILD}）</Text>
-        </Pressable>
-
-        <View style={[st.logHeader, { paddingHorizontal: 0 }]}>
-          <Text style={st.section}>{t.memoryList} ({memories.length})</Text>
-          {memories.length > 0 && (
-            <Pressable onPress={async () => { await clearMemories(); setMemories([]); }}><Text style={st.link}>{t.deleteAll}</Text></Pressable>
-          )}
-        </View>
-        {memories.length === 0 && <Text style={st.help}>{t.noMemories}</Text>}
-        {[...memories].reverse().map((m, i) => (
-          <View key={i} style={st.logItem}>
-            <Text style={st.logMeta}>{m.time}</Text>
-            <Text style={st.logText}>{m.description}</Text>
+      <Card label={`${u.sMemories} (${memories.length})`}>
+        {memories.length === 0 && <Text style={st.help}>{u.sNoMem}</Text>}
+        {[...memories].reverse().slice(0, 30).map((m, i) => (
+          <View key={i} style={{ paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: C.panelBorder }}>
+            <Text style={st.timing}>{m.time}</Text>
+            <Text style={st.optDesc}>{m.description}</Text>
           </View>
         ))}
-      </ScrollView>
-    </SafeAreaView>
+        {memories.length > 0 && (
+          <Pressable onPress={async () => { await clearMemories(); setMemories([]); }}>
+            <Text style={[st.link, { marginTop: 10 }]}>{u.sDelAll}</Text>
+          </Pressable>
+        )}
+      </Card>
+
+      <Card label={u.sHistory}>
+        <Pressable onPress={() => Alert.alert(t.confirmClear, '', [
+          { text: t.cancel, style: 'cancel' },
+          { text: t.del, style: 'destructive', onPress: onClearHistory },
+        ])}>
+          <Text style={[st.link, { color: C.red }]}>{u.sClearHistory}</Text>
+        </Pressable>
+      </Card>
+
+      <GradButton icon="update" label={`${u.sUpdate} · ${u.sVersion} ${BUILD}`} onPress={() => checkForUpdate(settings.lang, true)} />
+    </PageShell>
   );
 }
 
+/* ------------------------------------------------------------------ styles */
+
+const glow = (color: string, r = 16) => ({
+  shadowColor: color, shadowOpacity: 0.8, shadowRadius: r, shadowOffset: { width: 0, height: 0 }, elevation: 12,
+});
+
 const st = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#f4f5f7', paddingTop: Platform.OS === 'android' ? 32 : 0 },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 10 },
-  title: { fontSize: 20, fontWeight: '700', color: '#111' },
-  smallBtn: { paddingHorizontal: 10, paddingVertical: 6, backgroundColor: '#fff', borderRadius: 8, borderWidth: 1, borderColor: '#ddd' },
-  smallBtnText: { fontSize: 14, color: '#333' },
-  card: { backgroundColor: '#fff', marginHorizontal: 16, borderRadius: 12, padding: 12, gap: 8 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  dot: { width: 10, height: 10, borderRadius: 5 },
-  rowLabel: { width: 70, fontWeight: '600', color: '#333' },
-  rowValue: { flex: 1, color: '#555' },
-  btnRow: { flexDirection: 'row', marginTop: 12, marginHorizontal: 12 },
-  bigBtn: { flex: 1, marginHorizontal: 4, backgroundColor: '#3b6ef5', borderRadius: 12, paddingVertical: 14, alignItems: 'center' },
-  bigBtnText: { color: '#fff', fontSize: 15, fontWeight: '600' },
-  dim: { opacity: 0.5 },
-  talkBtn: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', margin: 16, marginBottom: 8, backgroundColor: '#1f2937', borderRadius: 16, paddingVertical: 22 },
-  talkActive: { backgroundColor: '#e67e22' },
-  talkText: { color: '#fff', fontSize: 18, fontWeight: '700' },
-  inputRow: { flexDirection: 'row', marginHorizontal: 16, marginTop: 6, gap: 8 },
-  input: { flex: 1, backgroundColor: '#fff', borderRadius: 10, borderWidth: 1, borderColor: '#ddd', paddingHorizontal: 12, paddingVertical: 10, fontSize: 15 },
-  sendBtn: { backgroundColor: '#3b6ef5', borderRadius: 10, paddingHorizontal: 16, justifyContent: 'center' },
-  sendText: { color: '#fff', fontWeight: '600' },
-  logHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, marginTop: 12, marginBottom: 4 },
-  section: { fontSize: 16, fontWeight: '700', color: '#111' },
-  link: { color: '#3b6ef5' },
-  logItem: { backgroundColor: '#fff', marginHorizontal: 16, marginBottom: 6, borderRadius: 10, padding: 10 },
-  logAssistant: { backgroundColor: '#eaf1ff' },
-  logSystem: { backgroundColor: '#fff4e5' },
-  logMeta: { fontSize: 11, color: '#888', marginBottom: 2 },
-  logText: { fontSize: 15, color: '#222' },
-  entry: { backgroundColor: '#fff', marginHorizontal: 16, marginBottom: 8, borderRadius: 12, padding: 10 },
-  entryBig: { borderWidth: 2, borderColor: '#3b6ef5' },
-  photoBig: { width: '100%', aspectRatio: 4 / 3, borderRadius: 10, backgroundColor: '#ddd' },
-  photoSmall: { width: 96, height: 72, borderRadius: 8, backgroundColor: '#ddd' },
+  gridLine: { position: 'absolute', left: 0, right: 0, height: StyleSheet.hairlineWidth, backgroundColor: 'rgba(120,180,255,0.05)' },
+
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingTop: Platform.OS === 'android' ? 44 : 58, paddingBottom: 10 },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20, backgroundColor: C.panel, borderWidth: 1, borderColor: C.panelBorder, maxWidth: 220 },
+  chipText: { color: C.text, fontFamily: MONO, fontSize: 13, letterSpacing: 0.5, flexShrink: 1 },
+  iconBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 44, height: 40, paddingHorizontal: 10, borderRadius: 20, backgroundColor: C.panel, borderWidth: 1, borderColor: C.panelBorder, justifyContent: 'center' },
+  iconBtnText: { color: C.text, fontSize: 14 },
+  pageTitle: { color: C.text, fontSize: 18, fontWeight: '700', letterSpacing: 2 },
+
+  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 80 },
+  emptyTitle: { color: C.cyan, fontFamily: MONO, fontSize: 34, fontWeight: '700', letterSpacing: 10, textShadowColor: C.cyan, textShadowRadius: 18, textShadowOffset: { width: 0, height: 0 } },
+  emptyLine: { width: 120, height: 2, backgroundColor: C.violet, marginVertical: 18, ...glow(C.violet, 10) },
+  emptySub: { color: C.dim, fontSize: 15, textAlign: 'center', lineHeight: 24 },
+
+  stamp: { color: C.faint, fontFamily: MONO, fontSize: 11, textAlign: 'center', marginBottom: 10, letterSpacing: 1 },
+  photoWrap: { alignSelf: 'flex-end', width: '66%', aspectRatio: 4 / 3, borderRadius: 18, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(34,228,255,0.5)', marginBottom: 8, backgroundColor: C.bg2 },
+  photo: { width: '100%', height: '100%' },
   photoWait: { alignItems: 'center', justifyContent: 'center' },
-  heard: { fontSize: 15, color: '#333' },
-  answer: { fontSize: 15, color: '#1a3fa8', fontWeight: '500' },
-  error: { fontSize: 13, color: '#c0392b' },
-  viewer: { flex: 1, backgroundColor: 'rgba(0,0,0,0.92)', alignItems: 'center', justifyContent: 'center' },
-  label: { fontSize: 14, fontWeight: '600', color: '#333', marginTop: 12 },
-  help: { fontSize: 13, color: '#666', lineHeight: 19 },
-  seg: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  segItem: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: '#fff', borderWidth: 1, borderColor: '#ddd' },
-  voiceItem: { paddingHorizontal: 12, paddingVertical: 10, borderRadius: 8, backgroundColor: '#fff', borderWidth: 1, borderColor: '#ddd' },
-  segOn: { backgroundColor: '#3b6ef5', borderColor: '#3b6ef5' },
-  segText: { color: '#333' },
-  segTextOn: { color: '#fff', fontWeight: '600' },
+  photoCornerTL: { position: 'absolute', top: 8, left: 8, width: 16, height: 16, borderTopWidth: 2, borderLeftWidth: 2, borderColor: C.cyan },
+  photoCornerBR: { position: 'absolute', bottom: 8, right: 8, width: 16, height: 16, borderBottomWidth: 2, borderRightWidth: 2, borderColor: C.cyan },
+  qBubble: { alignSelf: 'flex-end', maxWidth: '80%', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 18, borderBottomRightRadius: 4, marginBottom: 10 },
+  qText: { color: '#fff', fontSize: 16, lineHeight: 22, fontWeight: '500' },
+  aBubble: { alignSelf: 'flex-start', maxWidth: '86%', paddingHorizontal: 14, paddingVertical: 12, borderRadius: 18, borderBottomLeftRadius: 4, backgroundColor: 'rgba(16,24,46,0.92)', borderWidth: 1, borderColor: 'rgba(34,228,255,0.35)', overflow: 'hidden' },
+  aGlow: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 3, backgroundColor: C.cyan },
+  aLabel: { color: C.cyan, fontFamily: MONO, fontSize: 10, letterSpacing: 2, marginBottom: 4 },
+  aText: { color: C.text, fontSize: 16, lineHeight: 24 },
+  errBubble: { alignSelf: 'flex-start', maxWidth: '86%', flexDirection: 'row', gap: 8, padding: 12, borderRadius: 14, backgroundColor: 'rgba(255,77,106,0.1)', borderWidth: 1, borderColor: 'rgba(255,77,106,0.35)', marginTop: 6 },
+  errText: { color: '#FFB3C0', fontSize: 14, flexShrink: 1 },
+  timing: { color: C.faint, fontFamily: MONO, fontSize: 11, marginTop: 6 },
+  dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: C.cyan },
+
+  controls: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 24, paddingTop: 6, paddingBottom: 4 },
+  micOuter: { width: 150, height: 150, alignItems: 'center', justifyContent: 'center' },
+  micRing: { position: 'absolute', width: 104, height: 104, borderRadius: 52, borderWidth: 2 },
+  spinRing: { position: 'absolute', width: 124, height: 124, borderRadius: 62, borderWidth: 3, borderColor: 'transparent', borderTopColor: C.cyan, borderRightColor: C.violet },
+  mic: { width: 104, height: 104, borderRadius: 52, padding: 3, shadowOpacity: 0.9, shadowRadius: 24, shadowOffset: { width: 0, height: 0 }, elevation: 18 },
+  micInner: { flex: 1, borderRadius: 50, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: 'rgba(255,255,255,0.35)' },
+  micLabel: { color: C.dim, fontSize: 13, letterSpacing: 2, marginTop: -6 },
+  side: { width: 54, height: 54, borderRadius: 27, alignItems: 'center', justifyContent: 'center', backgroundColor: C.panel, borderWidth: 1, borderColor: C.panelBorder },
+  sideLabel: { color: C.dim, fontSize: 11, marginTop: 6 },
+
+  textRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingVertical: 12 },
+  textInput: { flex: 1, color: C.text, fontSize: 16, paddingHorizontal: 16, paddingVertical: 12, borderRadius: 24, backgroundColor: C.panel, borderWidth: 1, borderColor: 'rgba(34,228,255,0.4)' },
+  sendBtn: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
+
+  bottomBar: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingTop: 10, paddingBottom: Platform.OS === 'ios' ? 30 : 16, borderTopWidth: 1, borderColor: C.panelBorder, backgroundColor: 'rgba(5,7,13,0.85)' },
+  pill: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 9, borderRadius: 22, backgroundColor: C.panel, borderWidth: 1 },
+  pillText: { color: C.text, fontSize: 14, fontWeight: '600' },
+  statusDot: { width: 9, height: 9, borderRadius: 5, shadowOpacity: 1, shadowRadius: 6, shadowOffset: { width: 0, height: 0 }, elevation: 6 },
+  modeBtn: { width: 46, height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: 'rgba(34,228,255,0.45)', backgroundColor: 'rgba(34,228,255,0.08)' },
+
+  card: { padding: 16, borderRadius: 18, backgroundColor: 'rgba(14,20,38,0.85)', borderWidth: 1, borderColor: C.panelBorder, gap: 8 },
+  cardLabel: { color: C.cyan, fontFamily: MONO, fontSize: 11, letterSpacing: 2, marginBottom: 4 },
+  input: { color: C.text, fontSize: 16, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.04)', borderWidth: 1, borderColor: C.panelBorder },
+  help: { color: C.dim, fontSize: 13, lineHeight: 21, marginTop: 6 },
+  link: { color: C.cyan, fontSize: 14 },
+  gradBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 13, borderRadius: 14 },
+  gradBtnText: { color: '#fff', fontSize: 15, fontWeight: '700' },
+
+  option: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: 14, borderWidth: 1, borderColor: 'transparent' },
+  optionOn: { borderColor: 'rgba(34,228,255,0.5)', backgroundColor: 'rgba(34,228,255,0.07)' },
+  radio: { width: 20, height: 20, borderRadius: 10, borderWidth: 2, borderColor: C.faint, alignItems: 'center', justifyContent: 'center' },
+  radioOn: { borderColor: C.cyan },
+  radioDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: C.cyan },
+  optTitle: { color: C.text, fontSize: 15, fontWeight: '600' },
+  optDesc: { color: C.dim, fontSize: 13, marginTop: 2, lineHeight: 19 },
+
+  seg: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  segItem: { paddingHorizontal: 16, paddingVertical: 9, borderRadius: 12, borderWidth: 1, borderColor: C.panelBorder },
+  segOn: { borderColor: C.cyan, backgroundColor: 'rgba(34,228,255,0.12)' },
+  segText: { color: C.dim, fontSize: 14 },
+  segTextOn: { color: C.text, fontWeight: '700' },
+
+  hero: { alignItems: 'center', paddingVertical: 20 },
+  heroIcon: { width: 112, height: 112, borderRadius: 56, borderWidth: 2, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(14,20,38,0.9)', shadowOpacity: 0.9, shadowRadius: 20, shadowOffset: { width: 0, height: 0 }, elevation: 14 },
+  heroTitle: { fontSize: 20, fontWeight: '700', marginTop: 16, letterSpacing: 2 },
+  heroSub: { color: C.dim, fontFamily: MONO, fontSize: 13, marginTop: 4 },
+
+  viewer: { flex: 1, backgroundColor: 'rgba(0,0,0,0.94)', alignItems: 'center', justifyContent: 'center' },
 });

@@ -13,7 +13,8 @@ export type Settings = {
   speechRate: number;
   voiceZh: string; // '' = pick the best automatically
   voiceEn: string;
-  micSource: 'phone' | 'glasses'; // phone = phone/earphone mic + live recognition (fast)
+  micSource: 'phone' | 'glasses';
+  inputMode: 'voice' | 'text'; // phone = phone/earphone mic + live recognition (fast)
 };
 
 const KEY = 'settings.v1';
@@ -35,6 +36,7 @@ export function defaultSettings(): Settings {
     voiceZh: '',
     voiceEn: '',
     micSource: 'phone',
+    inputMode: 'voice',
   };
 }
 

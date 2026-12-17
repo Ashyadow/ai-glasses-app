@@ -1,0 +1,1 @@
+module.exports = { ExpoSpeechRecognitionModule: { addListener() {}, isRecognitionAvailable: () => true, requestPermissionsAsync: async () => ({ granted: true }), start() {}, stop() {}, abort() {} } };
