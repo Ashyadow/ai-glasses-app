@@ -13,7 +13,7 @@ const orig = config.resolver.resolveRequest;
 config.resolver.resolveRequest = (ctx, name, platform) => {
   if (platform === 'web') {
     if (WEB_STUBS[name]) return { type: 'sourceFile', filePath: path.join(__dirname, WEB_STUBS[name]) };
-    if (name.endsWith('ggml-small-q5_1.bin')) return { type: 'sourceFile', filePath: path.join(__dirname, 'preview/stubs/model.js') };
+    if (name.endsWith('ggml-base-q5_1.bin')) return { type: 'sourceFile', filePath: path.join(__dirname, 'preview/stubs/model.js') };
   }
   return (orig ?? ctx.resolveRequest)(ctx, name, platform);
 };

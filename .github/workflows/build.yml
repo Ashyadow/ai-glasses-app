@@ -20,7 +20,7 @@ jobs:
       - name: Bundle speech model + stamp build number
         run: |
           mkdir -p assets/models
-          curl -L --fail --retry 3 -o assets/models/ggml-small-q5_1.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin
+          curl -L --fail --retry 3 -o assets/models/ggml-base-q5_1.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin
           perl -pi -e "s/export const BUILD = 0;/export const BUILD = ${{ github.run_number }};/" src/version.ts
           grep BUILD src/version.ts
       - run: npx expo prebuild --platform android --no-install
@@ -39,7 +39,7 @@ jobs:
       - name: Bundle speech model + stamp build number
         run: |
           mkdir -p assets/models
-          curl -L --fail --retry 3 -o assets/models/ggml-small-q5_1.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin
+          curl -L --fail --retry 3 -o assets/models/ggml-base-q5_1.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin
           perl -pi -e "s/export const BUILD = 0;/export const BUILD = ${{ github.run_number }};/" src/version.ts
           grep BUILD src/version.ts
       - run: npx expo prebuild --platform ios
