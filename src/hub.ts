@@ -1,15 +1,15 @@
 // hub.ts — the "brain", same state machine as pc_host/main.py:
 //   TAP → photo + "what is this?"   DOUBLE → remember scene
 //   HOLD → glasses start recording   RELEASE → stop, STT + photo → DeepSeek → speak
+// Every action becomes a history Entry (photo + heard text + AI answer) that the UI shows live.
 import * as ai from './ai';
 import * as glasses from './glasses';
+import { now, savePhoto, type Entry, type Kind } from './history';
 import { STRINGS } from './i18n';
 import type { BuzzCmd } from './ring';
 import { addMemory, loadMemories, type Settings } from './settings';
 import * as stt from './stt';
 import { say } from './tts';
-
-export type LogEntry = { id: number; who: 'you' | 'assistant' | 'system'; text: string; time: string };
 
 const MIN_SECONDS = 0.5;
 const MAX_SECONDS = 30;
@@ -20,12 +20,13 @@ export class Hub {
   private starting = false;
   private releaseEarly = false;
   private recordTimer: ReturnType<typeof setTimeout> | null = null;
-  private nextId = 1;
+  private current: Entry | null = null;
+  private lastB64 = '';
 
   constructor(
     private settings: () => Settings,
     private buzz: (c: BuzzCmd) => void,
-    private onLog: (e: LogEntry) => void,
+    private onEntry: (e: Entry) => void,   // called whenever an entry is created or changes
     private onState: () => void,
   ) {}
 
@@ -33,9 +34,16 @@ export class Hub {
     return STRINGS[this.settings().lang];
   }
 
-  log(who: LogEntry['who'], text: string) {
-    const d = new Date();
-    this.onLog({ id: this.nextId++, who, text, time: d.toTimeString().slice(0, 8) });
+  private begin(kind: Kind, patch: Partial<Entry> = {}) {
+    const id = String(Date.now());
+    this.current = { id, time: now(), kind, pending: true, ...patch };
+    this.onEntry(this.current);
+  }
+
+  private set(patch: Partial<Entry>) {
+    if (!this.current) return;
+    this.current = { ...this.current, ...patch };
+    this.onEntry(this.current);
   }
 
   private speak(text: string) {
@@ -48,21 +56,26 @@ export class Hub {
     this.onState();
   }
 
+  private async photo(): Promise<string> {
+    const { bytes, b64 } = await glasses.capture(this.settings().glassesHost);
+    this.lastB64 = b64;
+    const uri = await savePhoto(this.current?.id ?? String(Date.now()), bytes).catch(() => undefined);
+    this.set({ photo: uri });
+    return b64;
+  }
+
   /** Entry point for ring events and on-screen buttons. */
   async handle(ev: string, arg = '') {
     if (ev === 'RELEASE') {
       if (this.starting) {
-        this.releaseEarly = true; // released before the glasses finished starting
+        this.releaseEarly = true;
         return;
       }
       if (!this.recording) return;
       await this.safely(() => this.voiceQuestion());
       return;
     }
-    if (this.busy) {
-      this.log('system', `${this.t.busy} (${ev})`);
-      return;
-    }
+    if (this.busy) return;
     this.setBusy(true);
     if (ev === 'HOLD') {
       this.starting = true;
@@ -74,8 +87,8 @@ export class Hub {
       return;
     }
     await this.safely(async () => {
-      if (ev === 'TAP') await this.photoQuestion(this.t.default_question);
-      else if (ev === 'ASK') await this.photoQuestion(arg || this.t.default_question);
+      if (ev === 'TAP') await this.photoQuestion('tap', this.t.default_question);
+      else if (ev === 'ASK') await this.photoQuestion('ask', arg || this.t.default_question);
       else if (ev === 'DOUBLE') await this.remember();
       else if (ev === 'MEMQ') await this.memoryQuestion(arg);
     });
@@ -84,22 +97,23 @@ export class Hub {
   private async safely(fn: () => Promise<void>, keepBusy = false): Promise<boolean> {
     try {
       await fn();
+      this.set({ pending: false });
       return true;
     } catch (e: any) {
       keepBusy = false;
-      this.log('system', '❌ ' + (e?.message ?? String(e)));
       if (this.recording) {
         this.recording = false;
         glasses.audioStop(this.settings().glassesHost).catch(() => {});
       }
       this.buzz('err');
-      const msg = String(e?.message ?? '');
+      const msg = String(e?.message ?? e);
       const t = this.t;
-      // say WHY it failed, not just "error"
       let spoken = t.error;
       if (msg === t.needModel || msg === t.needKey) spoken = msg;
-      else if (/abort|network|HTTP|fetch|photo/i.test(msg) && !/DeepSeek/.test(msg)) spoken = t.glassesDown;
-      else if (/DeepSeek 401|DeepSeek 403/.test(msg)) spoken = t.badKey;
+      else if (msg.startsWith('glasses:')) spoken = t.glassesDown;
+      else if (/DeepSeek 40[13]/.test(msg)) spoken = t.badKey;
+      if (this.current) this.set({ pending: false, error: spoken === t.error ? msg : `${spoken}\n(${msg})` });
+      else this.begin('tap', { pending: false, error: msg });
       await this.speak(spoken);
       return false;
     } finally {
@@ -107,19 +121,20 @@ export class Hub {
     }
   }
 
-  private async photoQuestion(question: string) {
+  private async photoQuestion(kind: Kind, question: string) {
     const s = this.settings();
-    this.log('you', '📷 ' + question);
+    this.begin(kind, { question });
     this.buzz('1');
-    const jpeg = await glasses.capture(s.glassesHost);
+    const jpeg = await this.photo();
     this.buzz('think');
     const answer = await ai.ask(s, jpeg, question);
     this.buzz('0');
-    this.log('assistant', answer);
+    this.set({ answer });
     await this.speak(answer);
   }
 
   private async startRecording() {
+    this.begin('voice');
     if (!stt.ready()) throw new Error(this.t.needModel);
     await glasses.audioStart(this.settings().glassesHost);
     this.recording = true;
@@ -138,45 +153,53 @@ export class Hub {
     const { wav, seconds } = glasses.normalizeWav(raw);
     if (seconds < MIN_SECONDS) {
       this.buzz('err');
+      this.set({ error: this.t.tooShort });
       await this.speak(this.t.tooShort);
       return;
     }
     this.buzz('think');
     // speech-to-text and photo at the same time, to save time
-    const [question, jpeg] = await Promise.all([stt.transcribe(wav, s.lang), glasses.capture(s.glassesHost)]);
+    const [question] = await Promise.all([
+      stt.transcribe(wav, s.lang).then((q) => {
+        this.set({ heard: q || '…' });
+        return q;
+      }),
+      this.photo(),
+    ]);
     if (!question) {
       this.buzz('err');
-      this.log('system', this.t.notHeard);
+      this.set({ error: this.t.notHeard });
       await this.speak(this.t.notHeard);
       return;
     }
-    this.log('you', '🎙️ ' + question);
+    const jpeg = this.lastB64;
     const answer = await ai.ask(s, jpeg, question);
     this.buzz('0');
-    this.log('assistant', answer);
+    this.set({ answer });
     await this.speak(answer);
   }
 
+
   private async remember() {
     const s = this.settings();
-    this.log('you', '💾 ' + this.t.remember);
+    this.begin('remember', { question: this.t.remember });
     this.buzz('1');
-    const jpeg = await glasses.capture(s.glassesHost);
+    const jpeg = await this.photo();
     this.buzz('think');
     const desc = await ai.describeForMemory(s, jpeg);
     await addMemory(desc);
     this.buzz('2');
-    this.log('assistant', desc);
+    this.set({ answer: desc });
     await this.speak(this.t.remembered);
   }
 
   private async memoryQuestion(question: string) {
     const s = this.settings();
-    this.log('you', '🧠 ' + question);
+    this.begin('memory', { question });
     this.buzz('think');
     const answer = await ai.askMemory(s, question, await loadMemories());
     this.buzz('0');
-    this.log('assistant', answer);
+    this.set({ answer });
     await this.speak(answer);
   }
 }

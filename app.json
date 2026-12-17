@@ -12,8 +12,14 @@
       "infoPlist": {
         "NSBluetoothAlwaysUsageDescription": "用蓝牙连接 AI 戒指 / Connect to the AI ring over Bluetooth",
         "NSLocalNetworkUsageDescription": "通过热点连接眼镜拍照录音 / Reach the glasses on the local network",
-        "NSAppTransportSecurity": { "NSAllowsArbitraryLoads": true, "NSAllowsLocalNetworking": true },
-        "UIBackgroundModes": ["bluetooth-central", "audio"]
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true,
+          "NSAllowsLocalNetworking": true
+        },
+        "UIBackgroundModes": [
+          "bluetooth-central",
+          "audio"
+        ]
       }
     },
     "android": {
@@ -27,9 +33,27 @@
       "predictiveBackGestureEnabled": false
     },
     "plugins": [
-      ["react-native-ble-plx", { "isBackgroundEnabled": true, "modes": ["central"], "neverForLocation": true, "bluetoothAlwaysPermission": "用蓝牙连接 AI 戒指 / Connect to the AI ring over Bluetooth" }],
-      ["expo-build-properties", { "android": { "usesCleartextTraffic": true } }],
-      "expo-localization"
+      [
+        "react-native-ble-plx",
+        {
+          "isBackgroundEnabled": true,
+          "modes": [
+            "central"
+          ],
+          "neverForLocation": true,
+          "bluetoothAlwaysPermission": "用蓝牙连接 AI 戒指 / Connect to the AI ring over Bluetooth"
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
+      ],
+      "expo-localization",
+      "expo-asset"
     ]
   }
 }

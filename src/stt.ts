@@ -1,55 +1,36 @@
-// stt.ts — on-device Whisper speech-to-text (whisper.rn), like pc_host stt.py with faster-whisper.
+// stt.ts — on-device Whisper speech-to-text (whisper.rn).
+// The model ships INSIDE the app (assets/models/ggml-small-q5_1.bin, added by the cloud build),
+// so nothing has to be downloaded from huggingface (often blocked in mainland China).
+import { Asset } from 'expo-asset';
 import { File, Paths } from 'expo-file-system';
 import { initWhisper, WhisperContext } from 'whisper.rn';
 import { bytesToB64 } from './b64';
 
-const FILES = { small: 'ggml-small-q5_1.bin', base: 'ggml-base-q5_1.bin' } as const;
-const MIN_BYTES = { small: 150e6, base: 50e6 };
-// hf-mirror.com first: huggingface.co is often unreachable from mainland China.
-const MIRRORS = [
-  'https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/',
-  'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/',
-];
-
+const MODEL_NAME = 'ggml-small-q5_1.bin';
+const MIN_BYTES = 150e6;
 const HALLUCINATIONS = ['谢谢观看', '谢谢大家', '字幕由Amara.org社区提供', 'thank you', 'thanks for watching'];
 
 let ctx: WhisperContext | null = null;
-let ctxModel = '';
 
-function modelFile(m: 'small' | 'base') {
-  return new File(Paths.document, FILES[m]);
-}
+const target = () => new File(Paths.document, MODEL_NAME);
 
-export function isDownloaded(m: 'small' | 'base') {
-  const f = modelFile(m);
-  return f.exists && (f.size ?? 0) > MIN_BYTES[m];
-}
-
-export async function download(m: 'small' | 'base') {
-  const dest = modelFile(m);
-  let lastErr: unknown = null;
-  for (const url of MIRRORS) {
-    try {
-      // expo-file-system downloads to a temp file and only moves it into place on success
-      const got = await File.downloadFileAsync(url + FILES[m], dest, { idempotent: true });
-      if ((got.size ?? 0) < MIN_BYTES[m]) {
-        got.delete();
-        throw new Error('incomplete download');
-      }
-      return;
-    } catch (e) {
-      lastErr = e;
-    }
+/** Copy the bundled model out of the app package once (≈10 s), then load it. */
+export async function prepare(onStep?: (s: 'copying' | 'loading') => void) {
+  if (ctx) return;
+  const dest = target();
+  if (!(dest.exists && (dest.size ?? 0) > MIN_BYTES)) {
+    onStep?.('copying');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const asset = Asset.fromModule(require('../assets/models/ggml-small-q5_1.bin'));
+    await asset.downloadAsync();
+    if (!asset.localUri) throw new Error('bundled speech model missing');
+    const src = new File(asset.localUri);
+    if (dest.exists) dest.delete();
+    await src.copy(dest);
+    if ((dest.size ?? 0) < MIN_BYTES) throw new Error('speech model copy incomplete');
   }
-  throw lastErr ?? new Error('download failed');
-}
-
-export async function load(m: 'small' | 'base') {
-  if (ctx && ctxModel === m) return;
-  if (ctx) await ctx.release().catch(() => {});
-  ctx = null;
-  ctx = await initWhisper({ filePath: modelFile(m).uri });
-  ctxModel = m;
+  onStep?.('loading');
+  ctx = await initWhisper({ filePath: dest.uri.replace(/^file:\/\//, '') });
 }
 
 export const ready = () => ctx !== null;

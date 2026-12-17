@@ -17,6 +17,12 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - run: npm ci
+      - name: Bundle speech model + stamp build number
+        run: |
+          mkdir -p assets/models
+          curl -L --fail --retry 3 -o assets/models/ggml-small-q5_1.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin
+          sed -i "s/export const BUILD = 0;/export const BUILD = ${{ github.run_number }};/" src/version.ts
+          grep BUILD src/version.ts
       - run: npx expo prebuild --platform android --no-install
       - run: cd android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,armeabi-v7a
       - run: cp android/app/build/outputs/apk/release/app-release.apk AI-Glasses-Hub.apk
@@ -30,6 +36,12 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: npm ci
+      - name: Bundle speech model + stamp build number
+        run: |
+          mkdir -p assets/models
+          curl -L --fail --retry 3 -o assets/models/ggml-small-q5_1.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin
+          sed -i "s/export const BUILD = 0;/export const BUILD = ${{ github.run_number }};/" src/version.ts
+          grep BUILD src/version.ts
       - run: npx expo prebuild --platform ios
       - name: Build unsigned IPA (sign later with Sideloadly)
         run: |
@@ -48,10 +60,14 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { path: out, merge-multiple: true }
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: release_notes.txt, sparse-checkout-cone-mode: false, path: src }
       - name: Publish to the "latest" release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          jq -n --argjson b ${{ github.run_number }} --rawfile n src/release_notes.txt '{build:$b, notes:($n|rtrimstr("\n")), apk:"AI-Glasses-Hub.apk"}' > out/version.json
+          cat out/version.json
           gh release delete latest --yes --cleanup-tag || true
           gh release create latest out/* --title "最新安装包 Latest build" --notes "自动打包 / built from ${GITHUB_SHA::7}" --target ${GITHUB_SHA}

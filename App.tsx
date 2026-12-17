@@ -2,11 +2,14 @@ import { StatusBar } from 'expo-status-bar';
 import { useKeepAwake } from 'expo-keep-awake';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, Pressable, SafeAreaView, ScrollView,
+  ActivityIndicator, Alert, Image, KeyboardAvoidingView, Modal, Platform, Pressable, SafeAreaView, ScrollView,
   StyleSheet, Switch, Text, TextInput, View,
 } from 'react-native';
 import * as glasses from './src/glasses';
-import { Hub, type LogEntry } from './src/hub';
+import { Hub } from './src/hub';
+import { clearHistory, loadHistory, saveHistory, type Entry } from './src/history';
+import { checkForUpdate } from './src/update';
+import { BUILD } from './src/version';
 import { STRINGS, type Lang } from './src/i18n';
 import { Ring, type RingStatus } from './src/ring';
 import {
@@ -15,7 +18,7 @@ import {
 import * as stt from './src/stt';
 import { say, voicesFor, type VoiceInfo } from './src/tts';
 
-type ModelState = 'missing' | 'downloading' | 'loading' | 'ready' | 'error';
+type ModelState = 'copying' | 'loading' | 'ready' | 'error';
 
 function KeepAwake() {
   useKeepAwake();
@@ -31,8 +34,10 @@ export default function App() {
 
   const [ringStatus, setRingStatus] = useState<RingStatus>('scanning');
   const [glassesOk, setGlassesOk] = useState<boolean | null>(null);
-  const [model, setModel] = useState<ModelState>('missing');
-  const [log, setLog] = useState<LogEntry[]>([]);
+  const [model, setModel] = useState<ModelState>('loading');
+  const [history, setHistory] = useState<Entry[]>([]);
+  const historyRef = useRef<Entry[]>([]);
+  const [viewer, setViewer] = useState<string | null>(null);
   const [, force] = useState(0);
   const [page, setPage] = useState<'main' | 'settings'>('main');
   const [text, setText] = useState('');
@@ -44,7 +49,14 @@ export default function App() {
     hubRef.current = new Hub(
       () => settingsRef.current,
       (c) => ringRef.current?.buzz(c),
-      (e) => setLog((l) => [e, ...l].slice(0, 100)),
+      (e) => {
+        const l = historyRef.current;
+        const i = l.findIndex((x) => x.id === e.id);
+        const next = i >= 0 ? l.map((x) => (x.id === e.id ? e : x)) : [e, ...l];
+        historyRef.current = next;
+        setHistory(next);
+        if (!e.pending) saveHistory(next);
+      },
       () => force((n) => n + 1),
     );
   }
@@ -55,37 +67,23 @@ export default function App() {
     loadSettings().then((s) => {
       setSettings(s);
       setLoaded(true);
+      setTimeout(() => checkForUpdate(s.lang), 3000);
     });
+    loadHistory().then((h) => {
+      historyRef.current = [...historyRef.current, ...h];
+      setHistory(historyRef.current);
+    });
+    stt.prepare((step) => setModel(step))
+      .then(() => setModel('ready'))
+      .catch((e) => {
+        setModel('error');
+        Alert.alert('Speech model', String(e?.message ?? e));
+      });
     const ring = new Ring((ev) => hubRef.current?.handle(ev), (s) => setRingStatus(s));
     ringRef.current = ring;
     ring.start();
     return () => ring.stop();
   }, []);
-
-  // speech model: load if downloaded
-  const prepareModel = useCallback(async (download: boolean) => {
-    const m = settingsRef.current.whisperModel;
-    try {
-      if (!stt.isDownloaded(m)) {
-        if (!download) {
-          setModel('missing');
-          return;
-        }
-        setModel('downloading');
-        await stt.download(m);
-      }
-      setModel('loading');
-      await stt.load(m);
-      setModel('ready');
-    } catch (e: any) {
-      setModel('error');
-      hub.log('system', '❌ ' + (e?.message ?? String(e)));
-    }
-  }, [hub]);
-
-  useEffect(() => {
-    if (loaded) prepareModel(false);
-  }, [loaded, settings.whisperModel, prepareModel]);
 
   // check glasses every 10 s while on the main page
   useEffect(() => {
@@ -117,7 +115,8 @@ export default function App() {
 
   const ringText =
     ringStatus === 'connected' ? t.connected : ringStatus === 'btOff' ? t.btOff : ringStatus === 'btDenied' ? t.btDenied : t.scanning;
-  const modelText = { missing: t.modelMissing, downloading: t.modelDownloading, loading: t.modelLoading, ready: t.modelReady, error: t.modelError }[model];
+  const modelText = { copying: t.modelCopying, loading: t.modelLoading, ready: t.modelReady, error: t.modelError }[model];
+  const latest = history[0];
 
   return (
     <SafeAreaView style={st.root}>
@@ -136,12 +135,11 @@ export default function App() {
           </View>
         </View>
 
+        <ScrollView keyboardShouldPersistTaps="handled">
         <View style={st.card}>
           <Row label={t.ring} value={ringText} ok={ringStatus === 'connected'} />
           <Row label={t.glasses} value={glassesOk === null ? t.checking : glassesOk ? `${t.online} · ${settings.glassesHost}` : `${t.offline} · ${settings.glassesHost}`} ok={!!glassesOk} />
-          <Pressable onPress={() => (model === 'missing' || model === 'error') && prepareModel(true)}>
-            <Row label={t.speech} value={modelText} ok={model === 'ready'} busy={model === 'downloading' || model === 'loading'} />
-          </Pressable>
+          <Row label={t.speech} value={modelText} ok={model === 'ready'} busy={model === 'copying' || model === 'loading'} />
           <Row label={t.ai} value={settings.apiKey ? `${t.keyOk} · ${settings.aiModel}` : t.keyMissing} ok={!!settings.apiKey} />
         </View>
 
@@ -175,24 +173,55 @@ export default function App() {
         </View>
 
         <View style={st.logHeader}>
-          <Text style={st.section}>{t.log}</Text>
-          <Pressable onPress={() => setLog([])}><Text style={st.link}>{t.clear}</Text></Pressable>
-        </View>
-        <FlatList
-          style={{ flex: 1 }}
-          data={log}
-          keyExtractor={(e) => String(e.id)}
-          renderItem={({ item }) => (
-            <View style={[st.logItem, item.who === 'assistant' && st.logAssistant, item.who === 'system' && st.logSystem]}>
-              <Text style={st.logMeta}>{item.time} · {item.who === 'you' ? t.you : item.who === 'assistant' ? t.assistant : '⚙︎'}</Text>
-              <Text style={st.logText}>{item.text}</Text>
-            </View>
+          <Text style={st.section}>{t.history} ({history.length})</Text>
+          {history.length > 0 && (
+            <Pressable onPress={() => Alert.alert(t.confirmClear, '', [
+              { text: t.cancel, style: 'cancel' },
+              { text: t.del, style: 'destructive', onPress: async () => { await clearHistory(historyRef.current); historyRef.current = []; setHistory([]); } },
+            ])}><Text style={st.link}>{t.clearHistory}</Text></Pressable>
           )}
-        />
+        </View>
+        {history.length === 0 && <Text style={[st.help, { marginHorizontal: 16 }]}>{t.noHistory}</Text>}
+        {history.slice(0, 60).map((e, i) => (
+          <EntryCard key={e.id} e={e} t={t} big={i === 0} onPhoto={setViewer} />
+        ))}
+        <View style={{ height: 30 }} />
+        </ScrollView>
       </KeyboardAvoidingView>
+      <Modal visible={!!viewer} transparent animationType="fade" onRequestClose={() => setViewer(null)}>
+        <Pressable style={st.viewer} onPress={() => setViewer(null)}>
+          {viewer && <Image source={{ uri: viewer }} style={{ width: '100%', height: '80%' }} resizeMode="contain" />}
+        </Pressable>
+      </Modal>
     </SafeAreaView>
   );
 }
+
+function EntryCard({ e, t, big, onPhoto }: { e: Entry; t: ReturnType<typeof getT>; big: boolean; onPhoto: (u: string) => void }) {
+  return (
+    <View style={[st.entry, big && st.entryBig]}>
+      <Text style={st.logMeta}>{e.time.slice(5)} · {t[`kind_${e.kind}` as keyof typeof t] as string}</Text>
+      <View style={{ flexDirection: big ? 'column' : 'row', gap: 10 }}>
+        {e.photo ? (
+          <Pressable onPress={() => onPhoto(e.photo!)}>
+            <Image source={{ uri: e.photo }} style={big ? st.photoBig : st.photoSmall} />
+          </Pressable>
+        ) : e.pending && e.kind !== 'memory' ? (
+          <View style={[big ? st.photoBig : st.photoSmall, st.photoWait]}><ActivityIndicator /></View>
+        ) : null}
+        <View style={{ flex: big ? undefined : 1, gap: 4 }}>
+          {!!e.heard && <Text style={st.heard}>🎙️ {t.heard}：{e.heard}</Text>}
+          {!!e.question && !e.heard && <Text style={st.heard}>❓ {e.question}</Text>}
+          {!!e.answer && <Text style={[st.answer, big && { fontSize: 17 }]}>🤖 {e.answer}</Text>}
+          {e.pending && !e.answer && <Text style={st.help}>{t.working}</Text>}
+          {!!e.error && <Text style={st.error}>❌ {e.error}</Text>}
+        </View>
+      </View>
+    </View>
+  );
+}
+
+const getT = () => STRINGS.zh;
 
 function Row({ label, value, ok, busy }: { label: string; value: string; ok: boolean; busy?: boolean }) {
   return (
@@ -262,15 +291,6 @@ function SettingsPage({ settings, update, onBack }: { settings: Settings; update
         {!!findMsg && <Text style={st.help}>{findMsg}</Text>}
         <Text style={st.help}>{t.hotspotHelp}</Text>
 
-        <Text style={st.label}>{t.whisperModel}</Text>
-        <View style={st.seg}>
-          {(['small', 'base'] as const).map((m) => (
-            <Pressable key={m} style={[st.segItem, settings.whisperModel === m && st.segOn]} onPress={() => update({ whisperModel: m })}>
-              <Text style={[st.segText, settings.whisperModel === m && st.segTextOn]}>{m === 'small' ? t.modelSmall : t.modelBase}</Text>
-            </Pressable>
-          ))}
-        </View>
-
         <Text style={st.label}>{t.speechRate}: {settings.speechRate.toFixed(1)}</Text>
         <View style={st.seg}>
           {[0.8, 1.0, 1.2, 1.5].map((r) => (
@@ -299,6 +319,10 @@ function SettingsPage({ settings, update, onBack }: { settings: Settings; update
           <Text style={[st.label, { flex: 1, marginTop: 0 }]}>{t.keepAwake}</Text>
           <Switch value={settings.keepAwake} onValueChange={(v) => update({ keepAwake: v })} />
         </View>
+
+        <Pressable style={[st.voiceItem, { marginTop: 12 }]} onPress={() => checkForUpdate(settings.lang, true)}>
+          <Text style={st.segText}>⬆️ {t.checkUpdate}（{t.version} {BUILD}）</Text>
+        </Pressable>
 
         <View style={[st.logHeader, { paddingHorizontal: 0 }]}>
           <Text style={st.section}>{t.memoryList} ({memories.length})</Text>
@@ -348,6 +372,15 @@ const st = StyleSheet.create({
   logSystem: { backgroundColor: '#fff4e5' },
   logMeta: { fontSize: 11, color: '#888', marginBottom: 2 },
   logText: { fontSize: 15, color: '#222' },
+  entry: { backgroundColor: '#fff', marginHorizontal: 16, marginBottom: 8, borderRadius: 12, padding: 10 },
+  entryBig: { borderWidth: 2, borderColor: '#3b6ef5' },
+  photoBig: { width: '100%', aspectRatio: 4 / 3, borderRadius: 10, backgroundColor: '#ddd' },
+  photoSmall: { width: 96, height: 72, borderRadius: 8, backgroundColor: '#ddd' },
+  photoWait: { alignItems: 'center', justifyContent: 'center' },
+  heard: { fontSize: 15, color: '#333' },
+  answer: { fontSize: 15, color: '#1a3fa8', fontWeight: '500' },
+  error: { fontSize: 13, color: '#c0392b' },
+  viewer: { flex: 1, backgroundColor: 'rgba(0,0,0,0.92)', alignItems: 'center', justifyContent: 'center' },
   label: { fontSize: 14, fontWeight: '600', color: '#333', marginTop: 12 },
   help: { fontSize: 13, color: '#666', lineHeight: 19 },
   seg: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },

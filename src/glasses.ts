@@ -25,22 +25,35 @@ export async function ping(host: string, timeoutMs = 2500): Promise<boolean> {
   }
 }
 
-/** Take a photo; returns base64 JPEG. */
-export async function capture(host: string): Promise<string> {
-  const r = await get(base(host) + '/capture?t=' + Date.now(), 6000);
-  const buf = new Uint8Array(await r.arrayBuffer());
-  if (buf.length < 1000) throw new Error('photo too small');
-  return bytesToB64(buf);
+/** Take a photo; returns the JPEG bytes and base64. */
+export async function capture(host: string): Promise<{ bytes: Uint8Array; b64: string }> {
+  let r: Response;
+  try {
+    r = await get(base(host) + '/capture?t=' + Date.now(), 6000);
+  } catch (e: any) {
+    throw new Error(`glasses: ${e?.message ?? e}`);
+  }
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  if (bytes.length < 1000) throw new Error('glasses: photo too small');
+  return { bytes, b64: bytesToB64(bytes) };
 }
 
 export async function audioStart(host: string) {
-  await get(base(host) + '/audio/start', 3000);
+  try {
+    await get(base(host) + '/audio/start', 3000);
+  } catch (e: any) {
+    throw new Error(`glasses: ${e?.message ?? e}`);
+  }
 }
 
 /** Stop recording; returns WAV bytes (16 kHz mono 16-bit). */
 export async function audioStop(host: string): Promise<Uint8Array> {
-  const r = await get(base(host) + '/audio/stop', 15000);
-  return new Uint8Array(await r.arrayBuffer());
+  try {
+    const r = await get(base(host) + '/audio/stop', 15000);
+    return new Uint8Array(await r.arrayBuffer());
+  } catch (e: any) {
+    throw new Error(`glasses: ${e?.message ?? e}`);
+  }
 }
 
 function firstReachable(hosts: string[]): Promise<string | null> {
