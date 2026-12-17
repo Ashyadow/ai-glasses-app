@@ -22,6 +22,7 @@ export class Hub {
   private recordTimer: ReturnType<typeof setTimeout> | null = null;
   private current: Entry | null = null;
   private lastB64 = '';
+  private earlyPhoto: Promise<string | null> | null = null;
 
   constructor(
     private settings: () => Settings,
@@ -156,6 +157,8 @@ export class Hub {
     this.recording = true;
     this.onState();
     this.buzz('1'); // short buzz = start talking
+    // take the photo right away while the user is talking, so it's ready on release
+    this.earlyPhoto = this.photo().catch(() => null);
     if (this.recordTimer) clearTimeout(this.recordTimer);
     this.recordTimer = setTimeout(() => this.recording && this.handle('RELEASE'), MAX_SECONDS * 1000);
   }
@@ -184,8 +187,9 @@ export class Hub {
         this.set({ heard: q || '…', timing: marks.join(' · ') });
         return q;
       }),
-      this.photo(),
+      (this.earlyPhoto ?? Promise.resolve(null)).then((p) => p ?? this.photo()),
     ]);
+    this.earlyPhoto = null;
     if (!question) {
       this.buzz('err');
       this.set({ error: this.t.notHeard });
