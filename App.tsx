@@ -215,6 +215,7 @@ function EntryCard({ e, t, big, onPhoto }: { e: Entry; t: ReturnType<typeof getT
           {!!e.answer && <Text style={[st.answer, big && { fontSize: 17 }]}>🤖 {e.answer}</Text>}
           {e.pending && !e.answer && <Text style={st.help}>{t.working}</Text>}
           {!!e.error && <Text style={st.error}>❌ {e.error}</Text>}
+          {!!e.timing && <Text style={st.logMeta}>⏱ {e.timing}</Text>}
         </View>
       </View>
     </View>

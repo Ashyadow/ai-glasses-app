@@ -46,6 +46,24 @@ export class Hub {
     this.onEntry(this.current);
   }
 
+  /** Speak answer sentences one after another as they stream in; returns when all are spoken. */
+  private async streamAnswer(jpeg: string, question: string, t0: number, marks: string[]) {
+    const s = this.settings();
+    let queue = Promise.resolve();
+    let first = true;
+    const answer = await ai.askStream(s, jpeg, question, (sentence) => {
+      if (first) {
+        first = false;
+        this.buzz('0');
+        marks.push(`${this.t.tFirstVoice} ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+        this.set({ timing: marks.join(' · ') });
+      }
+      queue = queue.then(() => this.speak(sentence));
+    });
+    this.set({ answer });
+    await queue;
+  }
+
   private speak(text: string) {
     const s = this.settings();
     return say(text, s.lang, s.speechRate, s.lang === 'zh' ? s.voiceZh : s.voiceEn);
@@ -122,15 +140,13 @@ export class Hub {
   }
 
   private async photoQuestion(kind: Kind, question: string) {
-    const s = this.settings();
     this.begin(kind, { question });
+    const t0 = Date.now();
     this.buzz('1');
     const jpeg = await this.photo();
+    const marks = [`${this.t.tPhoto} ${((Date.now() - t0) / 1000).toFixed(1)}s`];
     this.buzz('think');
-    const answer = await ai.ask(s, jpeg, question);
-    this.buzz('0');
-    this.set({ answer });
-    await this.speak(answer);
+    await this.streamAnswer(jpeg, question, t0, marks);
   }
 
   private async startRecording() {
@@ -149,7 +165,10 @@ export class Hub {
     this.recording = false;
     if (this.recordTimer) clearTimeout(this.recordTimer);
     this.onState();
+    const t0 = Date.now();
+    const sec = () => ((Date.now() - t0) / 1000).toFixed(1) + 's';
     const raw = await glasses.audioStop(s.glassesHost);
+    const marks = [`${this.t.tAudio} ${sec()}`];
     const { wav, seconds } = glasses.normalizeWav(raw);
     if (seconds < MIN_SECONDS) {
       this.buzz('err');
@@ -161,7 +180,8 @@ export class Hub {
     // speech-to-text and photo at the same time, to save time
     const [question] = await Promise.all([
       stt.transcribe(wav, s.lang).then((q) => {
-        this.set({ heard: q || '…' });
+        marks.push(`${this.t.tStt} ${sec()}`);
+        this.set({ heard: q || '…', timing: marks.join(' · ') });
         return q;
       }),
       this.photo(),
@@ -172,11 +192,7 @@ export class Hub {
       await this.speak(this.t.notHeard);
       return;
     }
-    const jpeg = this.lastB64;
-    const answer = await ai.ask(s, jpeg, question);
-    this.buzz('0');
-    this.set({ answer });
-    await this.speak(answer);
+    await this.streamAnswer(this.lastB64, question, t0, marks);
   }
 
 

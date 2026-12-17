@@ -12,6 +12,7 @@ export type Entry = {
   question?: string;   // typed / default question
   answer?: string;     // AI reply
   error?: string;
+  timing?: string;     // where the time went, e.g. 识别 2.1s · 开始说话 4.0s
   pending?: boolean;   // still working
 };
 

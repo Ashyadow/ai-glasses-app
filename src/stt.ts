@@ -40,7 +40,7 @@ export async function transcribe(wav: Uint8Array, lang: 'zh' | 'en'): Promise<st
   const { promise } = ctx.transcribe('data:audio/wav;base64,' + bytesToB64(wav), {
     language: 'auto',
     beamSize: 1,
-    maxThreads: 4,
+    maxThreads: 6,
     prompt: lang === 'zh' ? '以下是普通话的句子，使用简体中文和标点。' : undefined,
   });
   const res = await promise;
