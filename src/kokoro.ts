@@ -1,9 +1,9 @@
 // kokoro.ts — offline AI voice (Kokoro multi-lang v1.1, Chinese + English, 103 voices) running on the
 // phone through sherpa-onnx. The model is bundled in the Android APK under assets/models/kokoro.
 import { Platform } from 'react-native';
-import { resolveModelPath } from 'react-native-sherpa-onnx';
-import { createStreamingTTS } from 'react-native-sherpa-onnx/tts';
+import type { createStreamingTTS } from 'react-native-sherpa-onnx/tts';
 
+// Loaded lazily (Android only) so the iPhone app, which doesn't include this native module, never touches it.
 type Engine = Awaited<ReturnType<typeof createStreamingTTS>>;
 
 let engine: Engine | null = null;
@@ -21,10 +21,13 @@ export function load(): Promise<Engine> {
   if (engine) return Promise.resolve(engine);
   if (!loading) {
     loading = (async () => {
+      if (!supported()) throw new Error('AI voice is Android-only');
+      const { resolveModelPath } = require('react-native-sherpa-onnx');
+      const { createStreamingTTS } = require('react-native-sherpa-onnx/tts');
       // first run copies the model out of the APK (~190 MB, a few seconds)
       const dir = await resolveModelPath({ type: 'asset', path: 'models/kokoro' });
       const fst = ['date-zh.fst', 'phone-zh.fst', 'number-zh.fst'].map((f) => `${dir}/${f}`).join(',');
-      const e = await createStreamingTTS({
+      const e: Engine = await createStreamingTTS({
         modelPath: { type: 'file', path: dir },
         modelType: 'kokoro',
         numThreads: 4,
