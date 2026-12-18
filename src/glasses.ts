@@ -25,6 +25,17 @@ export async function ping(host: string, timeoutMs = 2500): Promise<boolean> {
   }
 }
 
+export type GlassesStatus = { ip: string; rssi: number; uptime_s: number; captures: number; psram: boolean; mic: boolean };
+
+/** The glasses' /status JSON (IP, Wi-Fi signal, uptime, photo count, mic, PSRAM), or null. */
+export async function status(host: string): Promise<GlassesStatus | null> {
+  try {
+    return await (await get(base(host) + '/status?t=' + Date.now(), 2500)).json();
+  } catch {
+    return null;
+  }
+}
+
 /** Take a photo; returns the JPEG bytes and base64. */
 export async function capture(host: string): Promise<{ bytes: Uint8Array; b64: string }> {
   let r: Response;

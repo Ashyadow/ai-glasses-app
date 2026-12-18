@@ -1,5 +1,8 @@
 import * as Speech from 'expo-speech';
+import * as cloud from './cloudtts';
 import { TTS_LANG, type Lang } from './i18n';
+import * as kokoro from './kokoro';
+import type { Settings } from './settings';
 
 export type VoiceInfo = { id: string; label: string; desc: string; quality: string; language: string };
 
@@ -73,7 +76,8 @@ export async function voicesFor(lang: Lang): Promise<VoiceInfo[]> {
     }));
 }
 
-export async function say(text: string, lang: Lang, rate = 1.0, voiceId = ''): Promise<void> {
+/** Speak with the phone's own (system) voice. */
+export async function sayWithSystem(text: string, lang: Lang, rate = 1.0, voiceId = '', interrupt = false): Promise<void> {
   let voice = voiceId || undefined;
   if (voice) {
     const v = (await allVoices()).find((x) => x.identifier === voice);
@@ -81,7 +85,7 @@ export async function say(text: string, lang: Lang, rate = 1.0, voiceId = ''): P
   }
   if (!voice) voice = (await voicesFor(lang))[0]?.id;
   return new Promise((resolve) => {
-    Speech.stop();
+    if (interrupt) Speech.stop();
     Speech.speak(text, {
       language: TTS_LANG[lang],
       voice,
@@ -91,4 +95,37 @@ export async function say(text: string, lang: Lang, rate = 1.0, voiceId = ''): P
       onError: () => resolve(),
     });
   });
+}
+
+/** Chinese characters in the text → speak it with the Chinese voice, otherwise English. */
+export const langOf = (text: string): Lang => (/[\u3400-\u9fff]/.test(text) ? 'zh' : 'en');
+
+let chain: Promise<unknown> = Promise.resolve();
+
+/**
+ * Speak one sentence with the voice chosen in Settings (Kokoro AI voice, cloud AI voice, or the
+ * phone's voice). Sentences queue up and play in order; resolves when this one has been spoken.
+ * Falls back to the phone's voice if the AI voice fails.
+ */
+export function say(text: string, s: Settings, opts: { sid?: number; lang?: Lang; voiceId?: string } = {}): Promise<void> {
+  const lang = opts.lang ?? langOf(text);
+  const system = () => sayWithSystem(text, lang, s.speechRate, opts.voiceId ?? (lang === 'zh' ? s.voiceZh : s.voiceEn));
+  let p: Promise<unknown>;
+  if (s.voiceEngine === 'kokoro' && kokoro.supported()) {
+    const sid = opts.sid ?? (lang === 'zh' ? s.kokoroZh : s.kokoroEn);
+    // Kokoro queues internally (next sentence is generated while this one plays)
+    p = kokoro.speak(text, sid, s.speechRate).then((ok) => (ok ? undefined : (chain = chain.then(system))));
+  } else if (s.voiceEngine === 'cloud' && cloud.configured(s)) {
+    p = cloud.speak(s, text).then((ok) => (ok ? undefined : (chain = chain.then(system))));
+  } else {
+    p = chain = chain.then(system);
+  }
+  return p.then(() => undefined, () => undefined);
+}
+
+export function stopSpeaking() {
+  Speech.stop();
+  kokoro.stop();
+  cloud.stop();
+  chain = Promise.resolve();
 }

@@ -23,6 +23,16 @@ jobs:
           curl -L --fail --retry 3 -o assets/models/ggml-base-q5_1.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin
           perl -pi -e "s/export const BUILD = 0;/export const BUILD = ${{ github.run_number }};/" src/version.ts
           grep BUILD src/version.ts
+      - name: Bundle offline AI voice (Kokoro multi-lang v1.1)
+        run: |
+          curl -L --fail --retry 3 -o /tmp/kokoro.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2
+          mkdir -p /tmp/k && tar xjf /tmp/kokoro.tar.bz2 -C /tmp/k
+          K=/tmp/k/kokoro-int8-multi-lang-v1_1; D=assets/tts/kokoro
+          mkdir -p $D
+          cp $K/model.int8.onnx $K/voices.bin $K/tokens.txt $K/*.fst $D/
+          cp -r $K/espeak-ng-data $D/
+          cat $K/lexicon-us-en.txt $K/lexicon-zh.txt > $D/lexicon.txt
+          du -sh $D
       - run: npx expo prebuild --platform android --no-install
       - run: cd android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,armeabi-v7a
       - run: cp android/app/build/outputs/apk/release/app-release.apk AI-Glasses-Hub.apk
@@ -56,6 +66,7 @@ jobs:
 
   release:
     needs: [android, ios-unsigned]
+    if: always() && needs.android.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

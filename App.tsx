@@ -7,17 +7,24 @@ import {
   ActivityIndicator, Alert, Animated, Easing, Image, KeyboardAvoidingView, Modal, Platform, Pressable,
   ScrollView, StyleSheet, Switch, Text, TextInput, View, type ScrollViewInstance,
 } from 'react-native';
+import * as ai from './src/ai';
+import { playFile, writeTemp } from './src/audio';
+import * as cloud from './src/cloudtts';
+import { clearFacts, deleteFact, loadFacts, type Fact } from './src/facts';
 import * as glasses from './src/glasses';
+import * as kokoro from './src/kokoro';
+import { DEFAULT_PROMPT, promptText } from './src/prompt';
+import { PROVIDERS, providerById } from './src/providers';
 import { clearHistory, loadHistory, saveHistory, type Entry } from './src/history';
 import { Hub } from './src/hub';
 import { STRINGS, type Lang } from './src/i18n';
 import * as live from './src/livestt';
 import { Ring, type RingStatus } from './src/ring';
 import {
-  clearMemories, defaultSettings, loadMemories, loadSettings, saveSettings, type Memory, type Settings,
+  activeAI, clearMemories, defaultSettings, loadMemories, loadSettings, saveSettings, type Memory, type Settings,
 } from './src/settings';
 import * as stt from './src/stt';
-import { say, voicesFor, type VoiceInfo } from './src/tts';
+import { say, stopSpeaking, voicesFor, type VoiceInfo } from './src/tts';
 import { C, GRAD, MONO } from './src/ui/theme';
 import { UI } from './src/ui/strings';
 import { checkForUpdate } from './src/update';
@@ -45,6 +52,11 @@ export default function App() {
   const historyRef = useRef<Entry[]>([]);
   const [viewer, setViewer] = useState<string | null>(null);
   const [, force] = useState(0);
+  const [voiceState, setVoiceState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const loadVoice = () => {
+    setVoiceState((v) => (v === 'ready' ? v : 'loading'));
+    kokoro.load().then(() => setVoiceState('ready')).catch(() => setVoiceState('error'));
+  };
 
   const ringRef = useRef<Ring | null>(null);
   const hubRef = useRef<Hub | null>(null);
@@ -60,6 +72,7 @@ export default function App() {
         if (!e.pending) saveHistory(next);
       },
       () => force((n) => n + 1),
+      () => historyRef.current,
     );
   }
   const hub = hubRef.current;
@@ -68,6 +81,7 @@ export default function App() {
     loadSettings().then((s) => {
       setSettings(s);
       setLoaded(true);
+      if (s.voiceEngine === 'kokoro' && kokoro.supported()) loadVoice();
       setTimeout(() => checkForUpdate(s.lang), 3000);
     });
     loadHistory().then((h) => {
@@ -119,7 +133,7 @@ export default function App() {
     body = <ModelPage settings={settings} update={update} onBack={back} />;
   } else if (page === 'settings') {
     body = (
-      <SettingsPage settings={settings} update={update} onBack={back} model={model}
+      <SettingsPage settings={settings} update={update} onBack={back} model={model} voiceState={voiceState} loadVoice={loadVoice}
         onClearHistory={async () => { await clearHistory(historyRef.current); historyRef.current = []; setHistory([]); }} />
     );
   } else {
@@ -180,7 +194,7 @@ function MainPage(p: {
       <View style={st.header}>
         <Pressable style={st.chip} onPress={() => p.onPage('model')}>
           <Icon name="robot-outline" size={16} color={C.cyan} />
-          <Text style={st.chipText} numberOfLines={1}>{settings.aiModel || u.aiModel}</Text>
+          <Text style={st.chipText} numberOfLines={1}>{activeAI(settings).model || u.aiModel}</Text>
           <Icon name="chevron-down" size={16} color={C.dim} />
         </Pressable>
         <Pressable style={st.iconBtn} onPress={() => p.onPage('settings')}>
@@ -432,6 +446,26 @@ function GlassesPage({ settings, update, ok, onBack, onPhoto }: {
   const [msg, setMsg] = useState('');
   const [testing, setTesting] = useState(false);
   const [photo, setPhoto] = useState<string | null>(null);
+  const [shotInfo, setShotInfo] = useState('');
+  const [info, setInfo] = useState<glasses.GlassesStatus | null>(null);
+  const [rec, setRec] = useState(false);
+  const [recBusy, setRecBusy] = useState(false);
+  const [recSec, setRecSec] = useState(0);
+  const [recMsg, setRecMsg] = useState(u.gMicMax);
+  const tick = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recRef = useRef(false);
+
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      const s = await glasses.status(settings.glassesHost);
+      if (alive) setInfo(s);
+    };
+    poll();
+    const id = setInterval(poll, 5000);
+    return () => { alive = false; clearInterval(id); if (tick.current) clearInterval(tick.current); };
+  }, [settings.glassesHost]);
+
   const find = async () => {
     setFinding(true);
     setMsg(t.finding);
@@ -441,15 +475,64 @@ function GlassesPage({ settings, update, ok, onBack, onPhoto }: {
   };
   const test = async () => {
     setTesting(true);
+    const t0 = Date.now();
     try {
-      const { b64 } = await glasses.capture(settings.glassesHost);
+      const { bytes, b64 } = await glasses.capture(settings.glassesHost);
       setPhoto('data:image/jpeg;base64,' + b64);
+      setShotInfo(`${(bytes.length / 1024).toFixed(0)} KB · ${Date.now() - t0} ms`);
       setMsg('');
     } catch (e: any) {
+      setShotInfo('');
       setMsg('❌ ' + (e?.message ?? e));
     }
     setTesting(false);
   };
+  const stopRec = async () => {
+    recRef.current = false;
+    setRec(false);
+    if (tick.current) clearInterval(tick.current);
+    setRecBusy(true);
+    setRecMsg('…');
+    try {
+      const wav = await glasses.audioStop(settings.glassesHost);
+      const sec = Math.max(0, (wav.length - 44) / 32000);
+      setRecMsg(`${u.gMicGot} ${sec.toFixed(1)} ${u.gSec}`);
+      setRecBusy(false);
+      await playFile(await writeTemp('mic_test.wav', wav));
+    } catch {
+      setRecMsg(u.gMicPlayFail);
+    }
+    setRecBusy(false);
+  };
+  const toggleRec = async () => {
+    if (recRef.current) return stopRec();
+    setRecBusy(true);
+    try {
+      stopSpeaking();
+      await glasses.audioStart(settings.glassesHost);
+      recRef.current = true;
+      setRec(true);
+      setRecMsg(u.gMicRec);
+      const t0 = Date.now();
+      setRecSec(0);
+      tick.current = setInterval(() => {
+        const sec = (Date.now() - t0) / 1000;
+        setRecSec(sec);
+        if (sec >= 30 && recRef.current) stopRec();
+      }, 100);
+    } catch {
+      setRecMsg(u.gMicFail);
+    }
+    setRecBusy(false);
+  };
+
+  const rssi = info?.rssi ?? 0;
+  const stat = (label: string, value: React.ReactNode, good?: boolean) => (
+    <View style={st.stat} key={label}>
+      <Text style={st.statLabel}>{label}</Text>
+      <Text style={[st.statValue, good === true && { color: C.green }, good === false && { color: C.red }]}>{value}</Text>
+    </View>
+  );
   return (
     <PageShell title={u.gTitle} onBack={onBack}>
       <StatusHero icon="glasses" ok={!!ok} searching={ok === null} title={ok ? u.online : u.offline} sub={settings.glassesHost} />
@@ -465,6 +548,31 @@ function GlassesPage({ settings, update, ok, onBack, onPhoto }: {
           <Pressable onPress={() => onPhoto(photo)} style={{ marginTop: 12 }}>
             <Image source={{ uri: photo }} style={{ width: '100%', aspectRatio: 4 / 3, borderRadius: 14 }} />
           </Pressable>
+        )}
+        {!!shotInfo && <Text style={st.timing}>{shotInfo}</Text>}
+      </Card>
+
+      <Card label={u.gMic}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+          <View style={{ flex: 1 }}>
+            <GradButton icon={rec ? 'stop-circle-outline' : 'microphone'} label={rec ? u.gMicStop : u.gMicStart} onPress={toggleRec} busy={recBusy} />
+          </View>
+          <View style={[st.recDot, rec && { backgroundColor: C.red, ...glow(C.red, 8) }]} />
+          <Text style={st.recTimer}>{recSec.toFixed(1)}s</Text>
+        </View>
+        <Text style={st.help}>{recMsg}</Text>
+      </Card>
+
+      <Card label={u.gInfo}>
+        {!info ? <Text style={st.help}>{u.gNoInfo}</Text> : (
+          <View style={st.statGrid}>
+            {stat(u.gIp, info.ip)}
+            {stat(u.gRssi, `${rssi} dBm · ${rssi > -60 ? u.gGood : rssi > -75 ? u.gOk : u.gWeak}`, rssi > -75)}
+            {stat(u.gUp, `${Math.floor(info.uptime_s / 60)} ${u.gMin} ${info.uptime_s % 60} ${u.gSec}`)}
+            {stat(u.gCaps, String(info.captures))}
+            {stat(u.gMicS, info.mic ? u.gOn : u.gNa, info.mic)}
+            {stat('PSRAM', info.psram ? u.gPsOn : u.gPsOff, info.psram)}
+          </View>
         )}
       </Card>
       <Card><Text style={st.help}>{u.gHelp}</Text></Card>
@@ -498,26 +606,73 @@ function GlovePage({ lang, status, name, buzz, onBack }: {
 
 /* ------------------------------------------------------------------ model */
 
-const PRESETS = [{ id: 'deepseek-flash', key: 'mFlash' as const }];
-
 function ModelPage({ settings, update, onBack }: { settings: Settings; update: (p: Partial<Settings>) => void; onBack: () => void }) {
   const u = UI[settings.lang];
-  const isPreset = PRESETS.some((p) => p.id === settings.aiModel);
+  const zh = settings.lang === 'zh';
+  const p = providerById(settings.provider);
+  const cur = activeAI(settings);
+  const typed = settings.models[p.id] ?? '';
+  const [testing, setTesting] = useState(false);
+  const [result, setResult] = useState('');
+  useEffect(() => setResult(''), [settings.provider]);
+  const setModel = (m: string) => update({ models: { ...settings.models, [p.id]: m } });
+  const test = async () => {
+    setTesting(true);
+    setResult('');
+    try {
+      setResult('✅ ' + u.mTestOk + (await ai.testConnection(settings)));
+    } catch (e: any) {
+      setResult('❌ ' + String(e?.message ?? e));
+    }
+    setTesting(false);
+  };
   return (
     <PageShell title={u.mTitle} onBack={onBack}>
-      <Card label="DeepSeek">
-        {PRESETS.map((p) => (
-          <Option key={p.id} title={p.id} desc={u[p.key]} on={settings.aiModel === p.id} onPress={() => update({ aiModel: p.id })} />
-        ))}
-        <Text style={[st.cardLabel, { marginTop: 14 }]}>{u.mCustom}</Text>
-        <TextInput style={[st.input, !isPreset && { borderColor: C.cyan }]} value={isPreset ? '' : settings.aiModel}
-          placeholder="deepseek-..." placeholderTextColor={C.faint} autoCapitalize="none" autoCorrect={false}
-          onChangeText={(v) => update({ aiModel: v.trim() || 'deepseek-flash' })} />
+      <Card label={u.mService}>
+        {PROVIDERS.map((x) => {
+          const hasKey = !!settings.keys[x.id]?.trim();
+          const m = settings.models[x.id] || x.models[0] || '';
+          return (
+            <Option key={x.id} title={zh ? x.name : x.nameEn} on={settings.provider === x.id}
+              desc={[m, hasKey ? u.mKeySet : u.mKeyNone].filter(Boolean).join(' · ')}
+              onPress={() => update({ provider: x.id })}
+              right={hasKey ? <Icon name="key-variant" size={18} color={C.green} /> : undefined} />
+          );
+        })}
       </Card>
-      <Card label={u.mKey}>
-        <TextInput style={st.input} value={settings.apiKey} onChangeText={(v) => update({ apiKey: v })} secureTextEntry
-          placeholder="sk-..." placeholderTextColor={C.faint} autoCapitalize="none" autoCorrect={false} />
-        <Text style={st.help}>{u.mKeyHint}</Text>
+
+      <Card label={`${zh ? p.name : p.nameEn} · ${u.mUsing}`}>
+        <Text style={st.cardLabel}>{u.mUrl}</Text>
+        {p.id === 'custom' ? (
+          <TextInput style={st.input} value={settings.customBaseUrl} onChangeText={(v) => update({ customBaseUrl: v.trim() })}
+            placeholder="https://.../v1" placeholderTextColor={C.faint} autoCapitalize="none" autoCorrect={false} keyboardType="url" />
+        ) : (
+          <Text style={[st.optDesc, { fontFamily: MONO }]}>{p.kind === 'anthropic' ? p.baseUrl + '/v1/messages' : p.baseUrl}</Text>
+        )}
+
+        <Text style={[st.cardLabel, { marginTop: 12 }]}>{u.mModel}</Text>
+        {p.models.length > 0 && (
+          <View style={st.seg}>
+            {p.models.map((m) => (
+              <Pressable key={m} style={[st.segItem, cur.model === m && st.segOn]} onPress={() => setModel(m)}>
+                <Text style={[st.segText, cur.model === m && st.segTextOn]}>{m}</Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
+        <TextInput style={[st.input, { marginTop: 8 }, !!typed && !p.models.includes(typed) && { borderColor: C.cyan }]}
+          value={p.models.includes(typed) ? '' : typed} onChangeText={(v) => setModel(v.trim())}
+          placeholder={p.models[0] ?? 'model-name'} placeholderTextColor={C.faint} autoCapitalize="none" autoCorrect={false} />
+        <Text style={st.help}>{u.mModelHint}{settings.lang === 'zh' ? '。' : '. '}{u.mVision}</Text>
+
+        <Text style={[st.cardLabel, { marginTop: 12 }]}>{u.mKeyFor}</Text>
+        <TextInput style={st.input} value={settings.keys[p.id] ?? ''} secureTextEntry
+          onChangeText={(v) => update({ keys: { ...settings.keys, [p.id]: v.trim() } })}
+          placeholder={p.keyHint} placeholderTextColor={C.faint} autoCapitalize="none" autoCorrect={false} />
+        <Text style={st.help}>{u.mKeyWhere}{p.keyUrl || '—'}</Text>
+
+        <View style={{ marginTop: 8 }}><GradButton icon="lan-connect" label={u.mTest} onPress={test} busy={testing} /></View>
+        {!!result && <Text style={st.help}>{result}</Text>}
       </Card>
     </PageShell>
   );
@@ -525,22 +680,41 @@ function ModelPage({ settings, update, onBack }: { settings: Settings; update: (
 
 /* ------------------------------------------------------------------ settings */
 
-function SettingsPage({ settings, update, onBack, model, onClearHistory }: {
-  settings: Settings; update: (p: Partial<Settings>) => void; onBack: () => void; model: ModelState; onClearHistory: () => void;
+function SettingsPage({ settings, update, onBack, model, voiceState, loadVoice, onClearHistory }: {
+  settings: Settings; update: (p: Partial<Settings>) => void; onBack: () => void; model: ModelState;
+  voiceState: 'idle' | 'loading' | 'ready' | 'error'; loadVoice: () => void; onClearHistory: () => void;
 }) {
   const u = UI[settings.lang];
   const t = STRINGS[settings.lang];
   const [voices, setVoices] = useState<VoiceInfo[]>([]);
   const [memories, setMemories] = useState<Memory[]>([]);
+  const [facts, setFacts] = useState<Fact[]>([]);
+  const [promptDraft, setPromptDraft] = useState(promptText(settings));
   useEffect(() => { voicesFor(settings.lang).then(setVoices); }, [settings.lang]);
-  useEffect(() => { loadMemories().then(setMemories); }, []);
+  useEffect(() => { loadMemories().then(setMemories); loadFacts().then(setFacts); }, []);
   const voiceKey = settings.lang === 'zh' ? 'voiceZh' : 'voiceEn';
   const cur = settings[voiceKey];
-  const pick = (id: string) => {
+  const pickSystem = (id: string) => {
     update({ [voiceKey]: id } as Partial<Settings>);
-    say(t.testSpeech, settings.lang, settings.speechRate, id);
+    stopSpeaking();
+    say(t.testSpeech, { ...settings, voiceEngine: 'system' }, { lang: settings.lang, voiceId: id });
   };
+  const pickKokoro = (lang: Lang, sid: number) => {
+    update(lang === 'zh' ? { kokoroZh: sid } : { kokoroEn: sid });
+    stopSpeaking();
+    say(lang === 'zh' ? '你好，我是你的眼镜助理。' : 'Hello, I am your glasses assistant.', { ...settings, voiceEngine: 'kokoro' }, { lang, sid });
+  };
+  const setEngine = (e: Settings['voiceEngine']) => {
+    update({ voiceEngine: e });
+    if (e === 'kokoro' && kokoro.supported()) loadVoice();
+  };
+  const savePrompt = (v: string) => {
+    setPromptDraft(v);
+    update({ aiPrompt: v.trim() === DEFAULT_PROMPT.trim() ? '' : v });
+  };
+  const pitch = (sid: number) => ({ 3: u.kHigh, 50: u.kHigh, 10: u.kMid, 30: u.kMid, 57: u.kLow, 59: u.kMid, 70: u.kMid, 90: u.kMid, 58: u.kLow, 60: u.kLow } as Record<number, string>)[sid] ?? '';
   const liveOk = live.available();
+  const kokoroOk = kokoro.supported();
   return (
     <PageShell title={u.settings} onBack={onBack}>
       <Card label={u.sLang}>
@@ -553,22 +727,92 @@ function SettingsPage({ settings, update, onBack, model, onClearHistory }: {
         </View>
       </Card>
 
-      <Card label={u.sMic}>
-        <Option title={u.sMicPhone} desc={liveOk ? u.sMicPhoneD : t.liveMissing} on={settings.micSource === 'phone'}
-          onPress={() => { update({ micSource: 'phone' }); live.ensurePermission(); }} />
-        <Option title={u.sMicGlasses} desc={`${u.sMicGlassesD} · ${{ copying: t.modelCopying, loading: t.modelLoading, ready: t.modelReady, error: t.modelError }[model]}`}
-          on={settings.micSource === 'glasses'} onPress={() => update({ micSource: 'glasses' })} />
+      <Card label={u.sPrompt + (settings.aiPrompt ? ` · ${u.sPromptCustom}` : '')}>
+        <Text style={st.optDesc}>{u.sPromptD}</Text>
+        <TextInput style={[st.input, st.promptInput]} value={promptDraft} onChangeText={savePrompt} multiline
+          placeholderTextColor={C.faint} autoCorrect={false} />
+        {!!settings.aiPrompt && (
+          <Pressable onPress={() => savePrompt(DEFAULT_PROMPT)}><Text style={[st.link, { marginTop: 6 }]}>{u.sPromptReset}</Text></Pressable>
+        )}
       </Card>
 
-      <Card label={u.sVoice}>
-        <Option title={u.sVoiceAuto} desc={voices[0] ? `${voices[0].label} · ${voices[0].desc}` : ''} on={!cur} onPress={() => pick('')} />
-        {voices.length === 0 && <Text style={st.help}>{t.noVoices}</Text>}
-        {voices.map((v) => (
-          <Option key={v.id} title={v.label} desc={v.desc} on={cur === v.id} onPress={() => pick(v.id)}
-            right={<Icon name="play-circle-outline" size={24} color={C.cyan} />} />
+      <Card label={`${u.sMemAI} (${facts.length})`}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          <Text style={[st.optDesc, { flex: 1 }]}>{u.sMemAID}</Text>
+          <Switch value={settings.aiMemory} onValueChange={(v) => update({ aiMemory: v })}
+            trackColor={{ true: C.violet, false: C.faint }} thumbColor="#fff" />
+        </View>
+        {facts.length === 0 && <Text style={st.help}>{u.sNoFacts}</Text>}
+        {[...facts].reverse().map((f) => (
+          <View key={f.id} style={st.factRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={st.optTitle}>{f.text}</Text>
+              <Text style={st.timing}>{f.time}</Text>
+            </View>
+            <Pressable hitSlop={10} onPress={async () => { await deleteFact(f.id); setFacts(await loadFacts()); }}>
+              <Icon name="close-circle-outline" size={22} color={C.dim} />
+            </Pressable>
+          </View>
         ))}
-        <Text style={st.help}>{u.sVoiceHelp}</Text>
-        <Text style={[st.cardLabel, { marginTop: 14 }]}>{u.sRate}</Text>
+        {facts.length > 0 && (
+          <Pressable onPress={async () => { await clearFacts(); setFacts([]); }}>
+            <Text style={[st.link, { marginTop: 10 }]}>{u.sDelAll}</Text>
+          </Pressable>
+        )}
+      </Card>
+
+      <Card label={u.sEngine}>
+        <Option title={u.eKokoro} on={settings.voiceEngine === 'kokoro'} onPress={() => setEngine('kokoro')}
+          desc={!kokoroOk ? u.eKokoroIos : settings.voiceEngine !== 'kokoro' ? u.eKokoroD
+            : voiceState === 'loading' ? u.kLoading : voiceState === 'error' ? u.kError + kokoro.lastError : voiceState === 'ready' ? `${u.kReady} · ${u.eKokoroD}` : u.eKokoroD} />
+        <Option title={u.eCloud} on={settings.voiceEngine === 'cloud'} onPress={() => setEngine('cloud')}
+          desc={settings.voiceEngine === 'cloud' && !cloud.configured(settings) ? u.eCloudNoKey : u.eCloudD} />
+        <Option title={u.eSystem} desc={u.eSystemD} on={settings.voiceEngine === 'system'} onPress={() => setEngine('system')} />
+        <Text style={st.help}>{u.autoLang}</Text>
+      </Card>
+
+      {settings.voiceEngine === 'kokoro' && kokoroOk && (
+        <Card label={u.kZh}>
+          {kokoro.VOICES.zh.map((v, i) => (
+            <Option key={v.sid} title={`${v.female ? u.kFemale : u.kMale} ${String.fromCharCode(65 + (v.female ? i : i - 4))}`}
+              desc={pitch(v.sid)} on={settings.kokoroZh === v.sid} onPress={() => pickKokoro('zh', v.sid)}
+              right={<Icon name="play-circle-outline" size={24} color={C.cyan} />} />
+          ))}
+          <Text style={[st.cardLabel, { marginTop: 12 }]}>{u.kEn}</Text>
+          {kokoro.VOICES.en.map((v, i) => (
+            <Option key={v.sid} title={`${v.accent === 'gb' ? u.kGb : u.kUs} ${u.kFemale} ${['Maple', 'Sol', 'Vale'][i]}`}
+              on={settings.kokoroEn === v.sid} onPress={() => pickKokoro('en', v.sid)}
+              right={<Icon name="play-circle-outline" size={24} color={C.cyan} />} />
+          ))}
+        </Card>
+      )}
+
+      {settings.voiceEngine === 'cloud' && (
+        <Card label={u.eCloud}>
+          {([['cloudTtsUrl', u.cUrl, 'https://api.openai.com/v1'], ['cloudTtsModel', u.cModel, 'gpt-4o-mini-tts'],
+            ['cloudTtsVoice', u.cVoice, 'alloy'], ['cloudTtsKey', u.cKey, 'sk-...']] as const).map(([k, label, ph]) => (
+            <View key={k}>
+              <Text style={st.cardLabel}>{label}</Text>
+              <TextInput style={st.input} value={settings[k]} onChangeText={(v) => update({ [k]: v.trim() } as Partial<Settings>)}
+                placeholder={ph} placeholderTextColor={C.faint} autoCapitalize="none" autoCorrect={false} secureTextEntry={k === 'cloudTtsKey'} />
+            </View>
+          ))}
+        </Card>
+      )}
+
+      {(settings.voiceEngine === 'system' || !kokoroOk) && (
+        <Card label={u.sVoice}>
+          <Option title={u.sVoiceAuto} desc={voices[0] ? `${voices[0].label} · ${voices[0].desc}` : ''} on={!cur} onPress={() => pickSystem('')} />
+          {voices.length === 0 && <Text style={st.help}>{t.noVoices}</Text>}
+          {voices.map((v) => (
+            <Option key={v.id} title={v.label} desc={v.desc} on={cur === v.id} onPress={() => pickSystem(v.id)}
+              right={<Icon name="play-circle-outline" size={24} color={C.cyan} />} />
+          ))}
+          <Text style={st.help}>{u.sVoiceHelp}</Text>
+        </Card>
+      )}
+
+      <Card label={u.sRate}>
         <View style={st.seg}>
           {[0.8, 1.0, 1.2, 1.5].map((r) => (
             <Pressable key={r} style={[st.segItem, settings.speechRate === r && st.segOn]} onPress={() => update({ speechRate: r })}>
@@ -576,6 +820,13 @@ function SettingsPage({ settings, update, onBack, model, onClearHistory }: {
             </Pressable>
           ))}
         </View>
+      </Card>
+
+      <Card label={u.sMic}>
+        <Option title={u.sMicPhone} desc={liveOk ? u.sMicPhoneD : t.liveMissing} on={settings.micSource === 'phone'}
+          onPress={() => { update({ micSource: 'phone' }); live.ensurePermission(); }} />
+        <Option title={u.sMicGlasses} desc={`${u.sMicGlassesD} · ${{ copying: t.modelCopying, loading: t.modelLoading, ready: t.modelReady, error: t.modelError }[model]}`}
+          on={settings.micSource === 'glasses'} onPress={() => update({ micSource: 'glasses' })} />
       </Card>
 
       <Card>
@@ -703,5 +954,13 @@ const st = StyleSheet.create({
   heroTitle: { fontSize: 20, fontWeight: '700', marginTop: 16, letterSpacing: 2 },
   heroSub: { color: C.dim, fontFamily: MONO, fontSize: 13, marginTop: 4 },
 
+  stat: { width: '48%', padding: 10, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.04)', borderWidth: 1, borderColor: C.panelBorder },
+  statLabel: { color: C.dim, fontSize: 12 },
+  statValue: { color: C.text, fontSize: 15, fontWeight: '700', marginTop: 3, fontFamily: MONO },
+  statGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between' },
+  recDot: { width: 12, height: 12, borderRadius: 6, backgroundColor: C.faint },
+  recTimer: { color: C.text, fontFamily: MONO, fontSize: 22, fontWeight: '700', minWidth: 70 },
+  factRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: C.panelBorder },
+  promptInput: { minHeight: 220, textAlignVertical: 'top', fontSize: 14, lineHeight: 21 },
   viewer: { flex: 1, backgroundColor: 'rgba(0,0,0,0.94)', alignItems: 'center', justifyContent: 'center' },
 });

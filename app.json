@@ -60,7 +60,9 @@
           "microphonePermission": "按住说话时用麦克风听你的问题 / Listen to your question while you hold the button",
           "speechRecognitionPermission": "把你说的话实时转成文字 / Turn your speech into text in real time"
         }
-      ]
+      ],
+      "expo-audio",
+      "./plugins/withKokoroAssets"
     ]
   }
 }

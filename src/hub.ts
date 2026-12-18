@@ -10,7 +10,8 @@ import type { BuzzCmd } from './ring';
 import { addMemory, loadMemories, type Settings } from './settings';
 import * as stt from './stt';
 import * as live from './livestt';
-import { say } from './tts';
+import { say, stopSpeaking } from './tts';
+import type { Turn } from './ai';
 
 const MIN_SECONDS = 0.5;
 const MAX_SECONDS = 30;
@@ -31,7 +32,23 @@ export class Hub {
     private buzz: (c: BuzzCmd) => void,
     private onEntry: (e: Entry) => void,   // called whenever an entry is created or changes
     private onState: () => void,
+    private recent: () => Entry[] = () => [],  // newest first
   ) {}
+
+  /** The last few finished exchanges (last 10 minutes), oldest first, so the AI can follow up. */
+  private context(): Turn[] {
+    const cutoff = Date.now() - 10 * 60 * 1000;
+    const turns: Turn[] = [];
+    for (const e of this.recent()) {
+      if (e.id === this.current?.id || e.pending || e.error) continue;
+      if (Number(e.id) < cutoff || turns.length >= 8) break;
+      const q = e.heard || e.question;
+      if (!q || !e.answer || e.kind === 'remember') continue;
+      turns.unshift({ role: 'assistant', text: e.answer });
+      turns.unshift({ role: 'user', text: q });
+    }
+    return turns;
+  }
 
   private get t() {
     return STRINGS[this.settings().lang];
@@ -52,24 +69,24 @@ export class Hub {
   /** Speak answer sentences one after another as they stream in; returns when all are spoken. */
   private async streamAnswer(jpeg: string, question: string, t0: number, marks: string[]) {
     const s = this.settings();
-    let queue = Promise.resolve();
+    let last: Promise<void> = Promise.resolve();
     let first = true;
-    const answer = await ai.askStream(s, jpeg, question, (sentence) => {
+    const answer = await ai.askStream(s, jpeg, question, this.context(), (sentence) => {
       if (first) {
         first = false;
         this.buzz('0');
         marks.push(`${this.t.tFirstVoice} ${((Date.now() - t0) / 1000).toFixed(1)}s`);
         this.set({ timing: marks.join(' · ') });
       }
-      queue = queue.then(() => this.speak(sentence));
+      last = this.speak(sentence);
     });
     this.set({ answer });
-    await queue;
+    ai.learn(s, question, answer); // background: remember lasting facts about the user
+    await last;
   }
 
   private speak(text: string) {
-    const s = this.settings();
-    return say(text, s.lang, s.speechRate, s.lang === 'zh' ? s.voiceZh : s.voiceEn);
+    return say(text, this.settings());
   }
 
   private setBusy(b: boolean) {
@@ -131,9 +148,10 @@ export class Hub {
       const msg = String(e?.message ?? e);
       const t = this.t;
       let spoken = t.error;
-      if (msg === t.needModel || msg === t.needKey) spoken = msg;
+      if (msg === t.needModel || msg === t.needKey || msg === t.needUrl) spoken = msg;
       else if (msg.startsWith('glasses:')) spoken = t.glassesDown;
-      else if (/DeepSeek 40[13]/.test(msg)) spoken = t.badKey;
+      else if (/^AI 40[13]/.test(msg)) spoken = t.badKey;
+      else if (/^AI \(/.test(msg)) spoken = t.aiDown;
       if (this.current) this.set({ pending: false, error: spoken === t.error ? msg : `${spoken}\n(${msg})` });
       else this.begin('tap', { pending: false, error: msg });
       await this.speak(spoken);
@@ -154,6 +172,7 @@ export class Hub {
   }
 
   private async startRecording() {
+    stopSpeaking(); // talking over the AI interrupts it
     this.begin('voice');
     const s = this.settings();
     this.liveMode = s.micSource === 'phone' && live.available();
@@ -244,9 +263,12 @@ export class Hub {
     const s = this.settings();
     this.begin('memory', { question });
     this.buzz('think');
-    const answer = await ai.askMemory(s, question, await loadMemories());
-    this.buzz('0');
+    let last: Promise<void> = Promise.resolve();
+    const answer = await ai.askMemory(s, question, await loadMemories(), (sentence) => {
+      this.buzz('0');
+      last = this.speak(sentence);
+    });
     this.set({ answer });
-    await this.speak(answer);
+    await last;
   }
 }
