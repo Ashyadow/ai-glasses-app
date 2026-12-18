@@ -27,6 +27,7 @@ import * as stt from './src/stt';
 import { say, stopSpeaking, voicesFor, type VoiceInfo } from './src/tts';
 import { C, GRAD, MONO } from './src/ui/theme';
 import { UI } from './src/ui/strings';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { checkForUpdate } from './src/update';
 import { BUILD } from './src/version';
 
@@ -39,6 +40,20 @@ function KeepAwake() {
 }
 
 export default function App() {
+  return (
+    <SafeAreaProvider>
+      <AppInner />
+    </SafeAreaProvider>
+  );
+}
+
+/** Space for the status bar on top and the phone's own navigation buttons at the bottom. */
+function useEdges() {
+  const i = useSafeAreaInsets();
+  return { top: Math.max(i.top, Platform.OS === 'ios' ? 44 : 24) + 12, bottom: Math.max(i.bottom, Platform.OS === 'ios' ? 20 : 0) + 12 };
+}
+
+function AppInner() {
   const [settings, setSettings] = useState<Settings>(defaultSettings());
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -187,11 +202,12 @@ function MainPage(p: {
   const [text, setText] = useState('');
   const items = [...p.history.slice(0, 80)].reverse();
   const textMode = settings.inputMode === 'text';
+  const edges = useEdges();
 
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       {/* header */}
-      <View style={st.header}>
+      <View style={[st.header, { paddingTop: edges.top }]}>
         <Pressable style={st.chip} onPress={() => p.onPage('model')}>
           <Icon name="robot-outline" size={16} color={C.cyan} />
           <Text style={st.chipText} numberOfLines={1}>{activeAI(settings).model || u.aiModel}</Text>
@@ -239,7 +255,7 @@ function MainPage(p: {
       )}
 
       {/* bottom bar */}
-      <View style={st.bottomBar}>
+      <View style={[st.bottomBar, { paddingBottom: edges.bottom }]}>
         <DevicePill icon="glasses" label={u.glasses} ok={p.glassesOk} onPress={() => p.onPage('glasses')} />
         <DevicePill icon="hand-back-right-outline" label={u.glove} ok={p.gloveOk} searching={p.gloveSearching} onPress={() => p.onPage('glove')} />
         <View style={{ flex: 1 }} />
@@ -375,14 +391,15 @@ function DevicePill(p: { icon: React.ComponentProps<typeof Icon>['name']; label:
 /* ------------------------------------------------------------------ shared page bits */
 
 function PageShell({ title, onBack, children }: { title: string; onBack: () => void; children: React.ReactNode }) {
+  const edges = useEdges();
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <View style={st.header}>
+      <View style={[st.header, { paddingTop: edges.top }]}>
         <Pressable style={st.iconBtn} onPress={onBack}><Icon name="chevron-left" size={22} color={C.text} /></Pressable>
         <Text style={st.pageTitle}>{title}</Text>
         <View style={{ width: 44 }} />
       </View>
-      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 48, gap: 14 }} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 36 + edges.bottom, gap: 14 }} keyboardShouldPersistTaps="handled">
         {children}
       </ScrollView>
     </KeyboardAvoidingView>
