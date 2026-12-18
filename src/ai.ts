@@ -64,7 +64,10 @@ export function chat(s: Settings, r: Req, onSentence?: (text: string) => void): 
     const flush = (all: boolean) => {
       if (!onSentence) return;
       const rest = full.slice(spoken);
-      const m = all ? rest : rest.match(/^[\s\S]*?[。！？!?；;\n]|^[\s\S]*?[.](?=\s)/)?.[0];
+      // a full sentence, or (to start speaking sooner) a clause ending in a comma once it has 8+ characters
+      const m = all ? rest
+        : rest.match(/^[\s\S]*?[。！？!?；;\n]|^[\s\S]*?[.](?=\s)/)?.[0]
+          ?? rest.match(/^[\s\S]{8,}?[，,、：:](?=.)/)?.[0];
       if (m && m.trim()) {
         onSentence(m.trim());
         spoken += m.length;

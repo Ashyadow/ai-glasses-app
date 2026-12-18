@@ -55,7 +55,7 @@ const clean = (t: string) =>
  * Speak one sentence. Sentences are generated one after another while earlier ones are still
  * playing; resolves true when this sentence has finished playing, false if Kokoro failed.
  */
-export function speak(text: string, sid: number, speed: number): Promise<boolean> {
+export function speak(text: string, sid: number, speed: number, onStart?: () => void): Promise<boolean> {
   const myGen = generation;
   let done!: (ok: boolean) => void;
   const finished = new Promise<boolean>((r) => (done = r));
@@ -74,6 +74,7 @@ export function speak(text: string, sid: number, speed: number): Promise<boolean
             const samples: number[] = c.samples;
             e.writePcmChunk(samples);
             const now = Date.now();
+            if (onStart) { const f = onStart; onStart = undefined; setTimeout(f, Math.max(0, playEnd - now)); }
             playEnd = Math.max(playEnd, now) + (samples.length / (c.sampleRate || sampleRate)) * 1000;
           },
           onEnd: () => resolve(),

@@ -72,13 +72,18 @@ export class Hub {
     let last: Promise<void> = Promise.resolve();
     let first = true;
     const answer = await ai.askStream(s, jpeg, question, this.context(), (sentence) => {
+      let onStart: (() => void) | undefined;
       if (first) {
         first = false;
         this.buzz('0');
-        marks.push(`${this.t.tFirstVoice} ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+        marks.push(`${this.t.tAiFirst} ${((Date.now() - t0) / 1000).toFixed(1)}s`);
         this.set({ timing: marks.join(' · ') });
+        onStart = () => {
+          marks.push(`${this.t.tFirstVoice} ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+          this.set({ timing: marks.join(' · ') });
+        };
       }
-      last = this.speak(sentence);
+      last = say(sentence, this.settings(), { onStart });
     });
     this.set({ answer });
     ai.learn(s, question, answer); // background: remember lasting facts about the user

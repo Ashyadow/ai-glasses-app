@@ -21,14 +21,16 @@ async function fetchAudio(s: Settings, text: string): Promise<string> {
 }
 
 /** Download starts right away (in parallel); playback is in order. Resolves false on failure. */
-export function speak(s: Settings, text: string): Promise<boolean> {
+export function speak(s: Settings, text: string, onStart?: () => void): Promise<boolean> {
   const g = generation;
   const audio = fetchAudio(s, text);
   audio.catch(() => {}); // handled below
   const p = queue.then(async () => {
     if (g !== generation) return true;
     try {
-      await playFile(await audio);
+      const uri = await audio;
+      onStart?.();
+      await playFile(uri);
       return true;
     } catch {
       return false;

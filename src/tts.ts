@@ -77,7 +77,7 @@ export async function voicesFor(lang: Lang): Promise<VoiceInfo[]> {
 }
 
 /** Speak with the phone's own (system) voice. */
-export async function sayWithSystem(text: string, lang: Lang, rate = 1.0, voiceId = '', interrupt = false): Promise<void> {
+export async function sayWithSystem(text: string, lang: Lang, rate = 1.0, voiceId = '', interrupt = false, onStart?: () => void): Promise<void> {
   let voice = voiceId || undefined;
   if (voice) {
     const v = (await allVoices()).find((x) => x.identifier === voice);
@@ -90,6 +90,7 @@ export async function sayWithSystem(text: string, lang: Lang, rate = 1.0, voiceI
       language: TTS_LANG[lang],
       voice,
       rate,
+      onStart: () => onStart?.(),
       onDone: () => resolve(),
       onStopped: () => resolve(),
       onError: () => resolve(),
@@ -107,16 +108,16 @@ let chain: Promise<unknown> = Promise.resolve();
  * phone's voice). Sentences queue up and play in order; resolves when this one has been spoken.
  * Falls back to the phone's voice if the AI voice fails.
  */
-export function say(text: string, s: Settings, opts: { sid?: number; lang?: Lang; voiceId?: string } = {}): Promise<void> {
+export function say(text: string, s: Settings, opts: { sid?: number; lang?: Lang; voiceId?: string; onStart?: () => void } = {}): Promise<void> {
   const lang = opts.lang ?? langOf(text);
-  const system = () => sayWithSystem(text, lang, s.speechRate, opts.voiceId ?? (lang === 'zh' ? s.voiceZh : s.voiceEn));
+  const system = () => sayWithSystem(text, lang, s.speechRate, opts.voiceId ?? (lang === 'zh' ? s.voiceZh : s.voiceEn), false, opts.onStart);
   let p: Promise<unknown>;
   if (s.voiceEngine === 'kokoro' && kokoro.supported()) {
     const sid = opts.sid ?? (lang === 'zh' ? s.kokoroZh : s.kokoroEn);
     // Kokoro queues internally (next sentence is generated while this one plays)
-    p = kokoro.speak(text, sid, s.speechRate).then((ok) => (ok ? undefined : (chain = chain.then(system))));
+    p = kokoro.speak(text, sid, s.speechRate, opts.onStart).then((ok) => (ok ? undefined : (chain = chain.then(system))));
   } else if (s.voiceEngine === 'cloud' && cloud.configured(s)) {
-    p = cloud.speak(s, text).then((ok) => (ok ? undefined : (chain = chain.then(system))));
+    p = cloud.speak(s, text, opts.onStart).then((ok) => (ok ? undefined : (chain = chain.then(system))));
   } else {
     p = chain = chain.then(system);
   }
