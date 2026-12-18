@@ -49,7 +49,7 @@
         {
           "android": {
             "usesCleartextTraffic": true,
-            "extraProguardRules": "# WorkManager / Room (pulled in by the AI voice library): keep the generated database classes,\n# otherwise R8 removes them and the app crashes on launch (WorkDatabase instance error).\n-keep class * extends androidx.room.RoomDatabase { <init>(); }\n-keep class androidx.work.** { *; }\n-keep class androidx.room.** { *; }\n-keep class androidx.startup.** { *; }"
+            "extraProguardRules": "# WorkManager / Room (pulled in by the AI voice library): keep the generated database classes,\n# otherwise R8 removes them and the app crashes on launch (WorkDatabase instance error).\n-keep class * extends androidx.room.RoomDatabase { <init>(); }\n-keep class androidx.work.** { *; }\n-keep class androidx.room.** { *; }\n-keep class androidx.startup.** { *; }\n# Offline AI voice (sherpa-onnx): native code looks these Java classes up by name through JNI\n-keep class com.k2fsa.** { *; }\n-keep class com.sherpaonnx.** { *; }\n-keep class ai.onnxruntime.** { *; }"
           }
         }
       ],
